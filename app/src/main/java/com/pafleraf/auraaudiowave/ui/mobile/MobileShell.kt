@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.pafleraf.auraaudiowave.PlaybackUiState
 import com.pafleraf.auraaudiowave.SearchUiState
+import com.pafleraf.auraaudiowave.ZopharUiState
 import com.pafleraf.auraaudiowave.core.AuraAudioWaveInfo
 import com.pafleraf.auraaudiowave.core.domain.BackupImportMode
 import com.pafleraf.auraaudiowave.core.domain.LibraryDomain
@@ -112,6 +113,9 @@ import com.pafleraf.auraaudiowave.core.models.SleepTimerOption
 import com.pafleraf.auraaudiowave.core.models.ThemeMode
 import com.pafleraf.auraaudiowave.core.models.TimeFormatting
 import com.pafleraf.auraaudiowave.core.models.Track
+import com.pafleraf.auraaudiowave.core.models.ZopharGamePage
+import com.pafleraf.auraaudiowave.core.models.ZopharGameSummary
+import com.pafleraf.auraaudiowave.core.models.ZopharSystem
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
 import com.pafleraf.auraaudiowave.ui.components.QrCodeCard
 import com.pafleraf.auraaudiowave.ui.theme.AuraAmbientBackground
@@ -131,6 +135,7 @@ fun MobileShell(
     state: PersistedAppState,
     playback: PlaybackUiState,
     search: SearchUiState,
+    zophar: ZopharUiState,
     palette: AuraPaletteColors,
     isRefreshingChannels: Boolean,
     transferServerUrl: String?,
@@ -163,6 +168,16 @@ fun MobileShell(
     onPlayPlaylist: (Playlist) -> Unit,
     onPlayHistoryItem: (HistoryItem) -> Unit,
     onClearHistory: () -> Unit,
+    onLoadZopharSystems: () -> Unit,
+    onToggleZopharOnlyVgm: (Boolean) -> Unit,
+    onSelectZopharSystem: (ZopharSystem, Int) -> Unit,
+    onZopharSearchQueryChange: (String) -> Unit,
+    onSearchZopharGames: (Int) -> Unit,
+    onOpenZopharGame: (ZopharGameSummary) -> Unit,
+    onCloseZopharGame: () -> Unit,
+    onPlayAllZopharTracks: (ZopharGamePage) -> Unit,
+    onImportZopharArchive: (ZopharGamePage) -> Unit,
+    onOpenLocalVgmFile: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onPerformSearch: (String?) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
@@ -171,6 +186,7 @@ fun MobileShell(
     onDismissError: () -> Unit,
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var searchSourceTab by rememberSaveable { mutableIntStateOf(0) }
     var focusMode by rememberSaveable { mutableStateOf(false) }
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
     val destinations = MobileDestination.entries
@@ -378,6 +394,17 @@ fun MobileShell(
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
+                                        val chips = currentTrack.vgmMetadata?.chips.orEmpty()
+                                        if (chips.isNotEmpty()) {
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = chips.joinToString(" · "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                         Spacer(Modifier.height(16.dp))
 
                                         LinearWavyProgressIndicator(
@@ -541,84 +568,136 @@ fun MobileShell(
                         }
 
                         MobileDestination.SEARCH -> {
-                            OutlinedTextField(
-                                value = search.query,
-                                onValueChange = onSearchQueryChange,
-                                placeholder = { Text("Buscar en YouTube o pegar enlace...") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(24.dp),
-                                trailingIcon = {
-                                    IconButton(onClick = { onPerformSearch(null) }) {
-                                        Icon(Icons.Rounded.Search, contentDescription = "Buscar")
-                                    }
-                                },
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { onPerformSearch(null) }),
+                            val sourceLabels = listOf("YouTube", "Zophar Retro / VGM")
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(Modifier.height(10.dp))
-
-                            if (search.isSearching) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(32.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator()
+                                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                            ) {
+                                sourceLabels.forEachIndexed { idx, label ->
+                                    ToggleButton(
+                                        checked = searchSourceTab == idx,
+                                        onCheckedChange = { searchSourceTab = idx },
+                                        shapes = if (idx == 0) {
+                                            ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                        } else {
+                                            ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .semantics { role = Role.RadioButton },
+                                    ) {
+                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
-                            } else if (search.errorMessage != null) {
-                                Text(
-                                    text = search.errorMessage,
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodyMedium,
+                            }
+                            Spacer(Modifier.height(12.dp))
+
+                            if (searchSourceTab == 1) {
+                                MobileZopharBrowser(
+                                    zophar = zophar,
+                                    bottomPadding = bottomListPadding,
+                                    onLoadSystems = onLoadZopharSystems,
+                                    onToggleOnlyVgm = onToggleZopharOnlyVgm,
+                                    onSelectSystem = onSelectZopharSystem,
+                                    onSearchQueryChange = onZopharSearchQueryChange,
+                                    onSearchGames = onSearchZopharGames,
+                                    onOpenGame = onOpenZopharGame,
+                                    onCloseGame = onCloseZopharGame,
+                                    onPlayTrack = { tr ->
+                                        onPlayTrackNow(tr)
+                                        selectedTab = 0
+                                    },
+                                    onEnqueueTrack = onEnqueueTrack,
+                                    onPlayAllGameTracks = { game ->
+                                        onPlayAllZopharTracks(game)
+                                        selectedTab = 0
+                                    },
+                                    onImportOriginalArchive = { game ->
+                                        onImportZopharArchive(game)
+                                        selectedTab = 0
+                                    },
+                                    onOpenLocalVgmFile = onOpenLocalVgmFile,
                                 )
                             } else {
-                                LazyColumn(
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    contentPadding = PaddingValues(bottom = bottomListPadding),
-                                ) {
-                                    items(search.results, key = { it.videoId }) { track ->
-                                        Card(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    onPlayTrackNow(track)
-                                                    selectedTab = 0
-                                                },
-                                            shape = MaterialTheme.shapes.large,
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                            ),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
+                                OutlinedTextField(
+                                    value = search.query,
+                                    onValueChange = onSearchQueryChange,
+                                    placeholder = { Text("Buscar en YouTube o pegar enlace...") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(24.dp),
+                                    trailingIcon = {
+                                        IconButton(onClick = { onPerformSearch(null) }) {
+                                            Icon(Icons.Rounded.Search, contentDescription = "Buscar")
+                                        }
+                                    },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { onPerformSearch(null) }),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(Modifier.height(10.dp))
+
+                                if (search.isSearching) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(32.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator()
+                                    }
+                                } else if (search.errorMessage != null) {
+                                    Text(
+                                        text = search.errorMessage,
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                } else {
+                                    LazyColumn(
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        contentPadding = PaddingValues(bottom = bottomListPadding),
+                                    ) {
+                                        items(search.results, key = { it.videoId }) { track ->
+                                            Card(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        onPlayTrackNow(track)
+                                                        selectedTab = 0
+                                                    },
+                                                shape = MaterialTheme.shapes.large,
+                                                colors = CardDefaults.cardColors(
+                                                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                                ),
                                             ) {
-                                                AsyncImage(
-                                                    model = track.thumbnailUrl,
-                                                    contentDescription = null,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier
-                                                        .size(58.dp)
-                                                        .clip(RoundedCornerShape(14.dp)),
-                                                )
-                                                Spacer(Modifier.width(12.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = track.title,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        fontWeight = FontWeight.Medium,
+                                                Row(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    AsyncImage(
+                                                        model = track.thumbnailUrl,
+                                                        contentDescription = null,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .size(58.dp)
+                                                            .clip(RoundedCornerShape(14.dp)),
                                                     )
-                                                    Text(
-                                                        text = "${track.author} · ${TimeFormatting.formatDuration(track.durationSeconds)}",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                                IconButton(onClick = { onEnqueueTrack(track) }) {
-                                                    Icon(Icons.Rounded.Add, contentDescription = "Añadir a la cola")
+                                                    Spacer(Modifier.width(12.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = track.title,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            fontWeight = FontWeight.Medium,
+                                                        )
+                                                        Text(
+                                                            text = "${track.author} · ${TimeFormatting.formatDuration(track.durationSeconds)}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                    IconButton(onClick = { onEnqueueTrack(track) }) {
+                                                        Icon(Icons.Rounded.Add, contentDescription = "Añadir a la cola")
+                                                    }
                                                 }
                                             }
                                         }

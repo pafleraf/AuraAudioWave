@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -54,6 +55,18 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val openLocalVgmLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@registerForActivityResult
+                val fileName = resolveDisplayName(uri) ?: "track.vgz"
+                viewModel.importLocalVgmFile(bytes, fileName)
+            } catch (_: Exception) {
+                // Handled gracefully
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -76,6 +89,7 @@ class MainActivity : ComponentActivity() {
             val state by viewModel.state.collectAsState()
             val playback by viewModel.playback.collectAsState()
             val search by viewModel.search.collectAsState()
+            val zophar by viewModel.zophar.collectAsState()
             val palette by viewModel.palette.collectAsState()
             val isRefreshingChannels by viewModel.isRefreshingChannels.collectAsState()
             val transferServerUrl by viewModel.transferServerUrl.collectAsState()
@@ -86,6 +100,7 @@ class MainActivity : ComponentActivity() {
                     state = state,
                     playback = playback,
                     search = search,
+                    zophar = zophar,
                     palette = palette,
                     isRefreshingChannels = isRefreshingChannels,
                     transferServerUrl = transferServerUrl,
@@ -112,6 +127,15 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onPlayHistoryItem = viewModel::playHistoryItem,
+                    onLoadZopharSystems = viewModel::loadZopharSystemsIfNeeded,
+                    onToggleZopharOnlyVgm = viewModel::toggleZopharOnlyVgm,
+                    onSelectZopharSystem = viewModel::selectZopharSystem,
+                    onZopharSearchQueryChange = viewModel::updateZopharSearchQuery,
+                    onSearchZopharGames = viewModel::searchZopharGames,
+                    onOpenZopharGame = viewModel::openZopharGame,
+                    onCloseZopharGame = viewModel::closeZopharGame,
+                    onPlayAllZopharTracks = viewModel::playZopharGameAllTracks,
+                    onImportZopharArchive = viewModel::importZopharOriginalArchive,
                     onSearchQueryChange = viewModel::updateSearchQuery,
                     onPerformSearch = viewModel::performSearch,
                     onPlayTrackNow = viewModel::playTrackNow,
@@ -125,6 +149,7 @@ class MainActivity : ComponentActivity() {
                         state = state,
                         playback = playback,
                         search = search,
+                        zophar = zophar,
                         palette = palette,
                         isRefreshingChannels = isRefreshingChannels,
                         transferServerUrl = transferServerUrl,
@@ -162,6 +187,16 @@ class MainActivity : ComponentActivity() {
                         onPlayPlaylist = viewModel::playPlaylist,
                         onPlayHistoryItem = viewModel::playHistoryItem,
                         onClearHistory = viewModel::clearHistory,
+                        onLoadZopharSystems = viewModel::loadZopharSystemsIfNeeded,
+                        onToggleZopharOnlyVgm = viewModel::toggleZopharOnlyVgm,
+                        onSelectZopharSystem = viewModel::selectZopharSystem,
+                        onZopharSearchQueryChange = viewModel::updateZopharSearchQuery,
+                        onSearchZopharGames = viewModel::searchZopharGames,
+                        onOpenZopharGame = viewModel::openZopharGame,
+                        onCloseZopharGame = viewModel::closeZopharGame,
+                        onPlayAllZopharTracks = viewModel::playZopharGameAllTracks,
+                        onImportZopharArchive = viewModel::importZopharOriginalArchive,
+                        onOpenLocalVgmFile = { openLocalVgmLauncher.launch(arrayOf("*/*")) },
                         onSearchQueryChange = viewModel::updateSearchQuery,
                         onPerformSearch = viewModel::performSearch,
                         onPlayTrackNow = viewModel::playTrackNow,
@@ -184,6 +219,12 @@ class MainActivity : ComponentActivity() {
             intent.getStringExtra(Intent.EXTRA_TEXT)?.let { sharedText ->
                 viewModel.enqueueSharedText(sharedText)
             }
+        }
+    }
+
+    private fun resolveDisplayName(uri: android.net.Uri): String? {
+        return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
         }
     }
 }

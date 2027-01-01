@@ -35,10 +35,15 @@ import com.pafleraf.auraaudiowave.core.models.SleepTimerOption
 import com.pafleraf.auraaudiowave.core.models.ThemeMode
 import com.pafleraf.auraaudiowave.core.models.TimeFormatting
 import com.pafleraf.auraaudiowave.core.models.Track
+import com.pafleraf.auraaudiowave.core.models.ZopharDirectoryPage
+import com.pafleraf.auraaudiowave.core.models.ZopharGamePage
+import com.pafleraf.auraaudiowave.core.models.ZopharGameSummary
+import com.pafleraf.auraaudiowave.core.models.ZopharSystem
 import com.pafleraf.auraaudiowave.core.persistence.LocalPersistenceStore
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
 import com.pafleraf.auraaudiowave.data.youtube.YouTubeAudioRepository
 import com.pafleraf.auraaudiowave.data.youtube.YouTubeChannelService
+import com.pafleraf.auraaudiowave.data.zophar.ZopharMusicService
 import com.pafleraf.auraaudiowave.transfer.LocalTransferServer
 import com.pafleraf.auraaudiowave.ui.theme.ArtworkPaletteExtractor
 import com.pafleraf.auraaudiowave.ui.theme.AuraCyan
@@ -77,13 +82,29 @@ data class SearchUiState(
     val errorMessage: String? = null,
 )
 
+data class ZopharUiState(
+    val systems: List<ZopharSystem> = emptyList(),
+    val onlyVgmSystems: Boolean = true,
+    val selectedSystem: ZopharSystem? = null,
+    val directoryPage: ZopharDirectoryPage? = null,
+    val selectedGame: ZopharGamePage? = null,
+    val searchQuery: String = "",
+    val isLoading: Boolean = false,
+    val isImportingArchive: Boolean = false,
+    val errorMessage: String? = null,
+)
+
 class AuraAppViewModel(application: Application) : AndroidViewModel(application) {
     private val store = LocalPersistenceStore(File(application.filesDir, "AuraAudioWave"))
     private val youtubeRepo = YouTubeAudioRepository()
     private val channelService = YouTubeChannelService()
+    private val zopharService = ZopharMusicService()
 
     private val _state = MutableStateFlow(PersistedAppState.initialDefault())
     val state: StateFlow<PersistedAppState> = _state.asStateFlow()
+
+    private val _zophar = MutableStateFlow(ZopharUiState())
+    val zophar: StateFlow<ZopharUiState> = _zophar.asStateFlow()
 
     private val _isRefreshingChannels = MutableStateFlow(false)
     val isRefreshingChannels: StateFlow<Boolean> = _isRefreshingChannels.asStateFlow()
@@ -666,6 +687,154 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
         _statusBanner.value = "Historial vaciado"
     }
 
+    // --- Zophar's Domain Music & Local VGM/VGZ ---
+
+    fun loadZopharSystemsIfNeeded() {
+        if (_zophar.value.systems.isNotEmpty() || _zophar.value.isLoading) return
+        _zophar.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            zopharService.fetchSystems()
+                .onSuccess { list ->
+                    _zophar.update { it.copy(systems = list, isLoading = false, errorMessage = null) }
+                }
+                .onFailure { err ->
+                    _zophar.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "Error cargando Zophar")
+                    }
+                }
+        }
+    }
+
+    fun toggleZopharOnlyVgm(onlyVgm: Boolean) {
+        _zophar.update { it.copy(onlyVgmSystems = onlyVgm) }
+    }
+
+    fun selectZopharSystem(system: ZopharSystem, page: Int = 1) {
+        _zophar.update {
+            it.copy(
+                selectedSystem = system,
+                selectedGame = null,
+                isLoading = true,
+                errorMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            zopharService.fetchSystemDirectory(system.slug, page = page)
+                .onSuccess { dir ->
+                    _zophar.update { it.copy(directoryPage = dir, isLoading = false) }
+                }
+                .onFailure { err ->
+                    _zophar.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "Error cargando juegos")
+                    }
+                }
+        }
+    }
+
+    fun updateZopharSearchQuery(query: String) {
+        _zophar.update { it.copy(searchQuery = query) }
+    }
+
+    fun searchZopharGames(page: Int = 1) {
+        val q = _zophar.value.searchQuery.trim()
+        if (q.isEmpty()) return
+        _zophar.update {
+            it.copy(selectedSystem = null, selectedGame = null, isLoading = true, errorMessage = null)
+        }
+        viewModelScope.launch {
+            zopharService.searchGames(q, page = page)
+                .onSuccess { dir ->
+                    _zophar.update { it.copy(directoryPage = dir, isLoading = false) }
+                }
+                .onFailure { err ->
+                    _zophar.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "Error buscando en Zophar")
+                    }
+                }
+        }
+    }
+
+    fun openZopharGame(summary: ZopharGameSummary) {
+        _zophar.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            zopharService.fetchGamePage(summary)
+                .onSuccess { gamePage ->
+                    _zophar.update { it.copy(selectedGame = gamePage, isLoading = false) }
+                }
+                .onFailure { err ->
+                    _zophar.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "Error abriendo juego")
+                    }
+                }
+        }
+    }
+
+    fun closeZopharGame() {
+        _zophar.update { it.copy(selectedGame = null) }
+    }
+
+    fun playZopharGameAllTracks(game: ZopharGamePage) {
+        val tracks = game.makeAllDirectTracks()
+        if (tracks.isEmpty()) {
+            _statusBanner.value = "Este juego no tiene pistas reproducibles"
+            return
+        }
+        updateState { current ->
+            val nextQueue = LibraryDomain.prependTracksToQueue(current.queue, tracks)
+            current.copy(queue = nextQueue, currentIndex = 0)
+        }
+        val first = tracks.first()
+        refreshArtworkPalette(first.thumbnailUrl)
+        loadAndPlayTrack(first, startPositionMs = 0L, autoPlay = true)
+        _statusBanner.value = "Reproduciendo BSO: ${game.title} (${tracks.size} pistas)"
+    }
+
+    fun importZopharOriginalArchive(game: ZopharGamePage) {
+        val archiveUrl = game.originalArchiveUrl
+        if (archiveUrl.isNullOrBlank()) {
+            _statusBanner.value = "Este juego no incluye paquete original descargable"
+            return
+        }
+        _zophar.update { it.copy(isImportingArchive = true) }
+        _statusBanner.value = "Descargando y sintetizando paquete VGM/VGZ..."
+        viewModelScope.launch {
+            zopharService.importOriginalVgmArchive(
+                archiveUrl = archiveUrl,
+                coverArtUrl = game.largeCoverUrl,
+                cacheDir = store.vgmCacheDirectory,
+            ).onSuccess { tracks ->
+                updateState { current ->
+                    val nextQueue = LibraryDomain.prependTracksToQueue(current.queue, tracks)
+                    current.copy(queue = nextQueue, currentIndex = 0)
+                }
+                val first = tracks.first()
+                refreshArtworkPalette(first.thumbnailUrl)
+                loadAndPlayTrack(first, startPositionMs = 0L, autoPlay = true)
+                _statusBanner.value = "Importadas ${tracks.size} pistas VGM/VGZ nativas de ${game.title}"
+            }.onFailure { err ->
+                _statusBanner.value = err.message ?: "Error importando paquete VGM/VGZ"
+            }
+            _zophar.update { it.copy(isImportingArchive = false) }
+        }
+    }
+
+    fun importLocalVgmFile(rawBytes: ByteArray, fileName: String) {
+        _statusBanner.value = "Analizando y sintetizando $fileName..."
+        viewModelScope.launch {
+            zopharService.importLocalVgmBytes(
+                rawBytes = rawBytes,
+                fileName = fileName,
+                cacheDir = store.vgmCacheDirectory,
+            ).onSuccess { track ->
+                playTrackNow(track)
+                val chipsLabel = track.vgmMetadata?.chips?.joinToString(" + ").orEmpty()
+                _statusBanner.value = "VGM listo: ${track.title} ($chipsLabel)"
+            }.onFailure { err ->
+                _statusBanner.value = err.message ?: "Archivo VGM/VGZ no válido"
+            }
+        }
+    }
+
     fun enqueueOrPlayUrl(rawText: String, playNow: Boolean) {
         val videoId = YouTubeIDExtractor.extract(rawText)
         if (videoId == null) {
@@ -739,11 +908,28 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
                 is ResolvedAudioSource.Resolved -> {
                     when (source.adapter) {
                         PlaybackAdapterKind.LOCAL_VGM -> {
-                            _playback.update {
-                                it.copy(
-                                    isResolvingStream = false,
-                                    errorMessage = "El sintetizador nativo VGM/VGZ se activará en la Fase 5.",
+                            zopharService.ensurePlayableWavUri(
+                                sourceUri = source.source,
+                                cacheDir = store.vgmCacheDirectory,
+                            ).onSuccess { wavUri ->
+                                val chipLabel = track.vgmMetadata?.chips?.firstOrNull() ?: "VGM Synth"
+                                startMedia3Playback(
+                                    track = track,
+                                    streamUrl = wavUri,
+                                    mimeType = "audio/wav",
+                                    codecLabel = "$chipLabel · 44.1k",
+                                    bitrateKbps = 705,
+                                    isLive = false,
+                                    startPositionMs = startPositionMs,
+                                    autoPlay = autoPlay,
                                 )
+                            }.onFailure { err ->
+                                _playback.update {
+                                    it.copy(
+                                        isResolvingStream = false,
+                                        errorMessage = err.message ?: "No se pudo sintetizar el archivo VGM/VGZ.",
+                                    )
+                                }
                             }
                         }
 

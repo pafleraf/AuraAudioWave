@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
@@ -79,12 +80,16 @@ import androidx.tv.material3.rememberDrawerState
 import coil.compose.AsyncImage
 import com.pafleraf.auraaudiowave.PlaybackUiState
 import com.pafleraf.auraaudiowave.SearchUiState
+import com.pafleraf.auraaudiowave.ZopharUiState
 import com.pafleraf.auraaudiowave.core.AuraAudioWaveInfo
 import com.pafleraf.auraaudiowave.core.models.DynamicCompressorPreset
 import com.pafleraf.auraaudiowave.core.models.HistoryItem
 import com.pafleraf.auraaudiowave.core.models.Playlist
 import com.pafleraf.auraaudiowave.core.models.TimeFormatting
 import com.pafleraf.auraaudiowave.core.models.Track
+import com.pafleraf.auraaudiowave.core.models.ZopharGamePage
+import com.pafleraf.auraaudiowave.core.models.ZopharGameSummary
+import com.pafleraf.auraaudiowave.core.models.ZopharSystem
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
 import com.pafleraf.auraaudiowave.ui.components.QrCodeCard
 import com.pafleraf.auraaudiowave.ui.theme.AuraAmbientBackground
@@ -102,6 +107,7 @@ import java.time.format.DateTimeFormatter
 private enum class TvDestination(val label: String, val icon: ImageVector) {
     STAGE("En reproducción", Icons.Rounded.GraphicEq),
     SEARCH("Buscar", Icons.Rounded.Search),
+    ZOPHAR("Zophar Retro", Icons.Rounded.Memory),
     QUEUE("Cola", Icons.AutoMirrored.Rounded.QueueMusic),
     LIBRARY("Listas e Historial", Icons.Rounded.LibraryMusic),
     CHANNELS("Canales", Icons.Rounded.Subscriptions),
@@ -123,6 +129,7 @@ fun TvShell(
     state: PersistedAppState,
     playback: PlaybackUiState,
     search: SearchUiState,
+    zophar: ZopharUiState,
     palette: AuraPaletteColors,
     isRefreshingChannels: Boolean,
     transferServerUrl: String?,
@@ -143,6 +150,15 @@ fun TvShell(
     onPlayPlaylist: (Playlist) -> Unit,
     onSaveQueueAsPlaylist: () -> Unit,
     onPlayHistoryItem: (HistoryItem) -> Unit,
+    onLoadZopharSystems: () -> Unit,
+    onToggleZopharOnlyVgm: (Boolean) -> Unit,
+    onSelectZopharSystem: (ZopharSystem, Int) -> Unit,
+    onZopharSearchQueryChange: (String) -> Unit,
+    onSearchZopharGames: (Int) -> Unit,
+    onOpenZopharGame: (ZopharGameSummary) -> Unit,
+    onCloseZopharGame: () -> Unit,
+    onPlayAllZopharTracks: (ZopharGamePage) -> Unit,
+    onImportZopharArchive: (ZopharGamePage) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onPerformSearch: (String?) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
@@ -535,6 +551,31 @@ fun TvShell(
                                     }
                                 }
                             }
+                        }
+
+                        TvDestination.ZOPHAR -> {
+                            TvZopharSection(
+                                zophar = zophar,
+                                onLoadSystems = onLoadZopharSystems,
+                                onToggleOnlyVgm = onToggleZopharOnlyVgm,
+                                onSelectSystem = onSelectZopharSystem,
+                                onSearchQueryChange = onZopharSearchQueryChange,
+                                onSearchGames = onSearchZopharGames,
+                                onOpenGame = onOpenZopharGame,
+                                onCloseGame = onCloseZopharGame,
+                                onPlayTrack = { tr ->
+                                    onPlayTrackNow(tr)
+                                    selectedSection = 0
+                                },
+                                onPlayAllGameTracks = { game ->
+                                    onPlayAllZopharTracks(game)
+                                    selectedSection = 0
+                                },
+                                onImportOriginalArchive = { game ->
+                                    onImportZopharArchive(game)
+                                    selectedSection = 0
+                                },
+                            )
                         }
 
                         TvDestination.QUEUE -> {
