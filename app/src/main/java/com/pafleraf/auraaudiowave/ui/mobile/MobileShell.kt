@@ -102,8 +102,11 @@ import coil.compose.AsyncImage
 import com.pafleraf.auraaudiowave.PlaybackUiState
 import com.pafleraf.auraaudiowave.SearchUiState
 import com.pafleraf.auraaudiowave.core.AuraAudioWaveInfo
+import com.pafleraf.auraaudiowave.core.domain.BackupImportMode
 import com.pafleraf.auraaudiowave.core.domain.LibraryDomain
 import com.pafleraf.auraaudiowave.core.models.DynamicCompressorPreset
+import com.pafleraf.auraaudiowave.core.models.HistoryItem
+import com.pafleraf.auraaudiowave.core.models.Playlist
 import com.pafleraf.auraaudiowave.core.models.RepeatMode
 import com.pafleraf.auraaudiowave.core.models.SleepTimerOption
 import com.pafleraf.auraaudiowave.core.models.ThemeMode
@@ -117,7 +120,7 @@ import com.pafleraf.auraaudiowave.ui.theme.AuraPaletteColors
 private enum class MobileDestination(val label: String, val icon: ImageVector) {
     NOW_PLAYING("Audio", Icons.Rounded.GraphicEq),
     SEARCH("Buscar", Icons.Rounded.Search),
-    QUEUE("Cola", Icons.AutoMirrored.Rounded.QueueMusic),
+    LIBRARY("Biblioteca", Icons.AutoMirrored.Rounded.QueueMusic),
     CHANNELS("Canales", Icons.Rounded.Subscriptions),
     SETTINGS("Ajustes", Icons.Rounded.Settings),
 }
@@ -129,6 +132,7 @@ fun MobileShell(
     playback: PlaybackUiState,
     search: SearchUiState,
     palette: AuraPaletteColors,
+    isRefreshingChannels: Boolean,
     transferServerUrl: String?,
     statusBanner: String?,
     onTogglePlayPause: () -> Unit,
@@ -146,6 +150,19 @@ fun MobileShell(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onTogglePureOled: (Boolean) -> Unit,
     onToggleTransferServer: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: (BackupImportMode) -> Unit,
+    onSubscribeChannel: (String) -> Unit,
+    onRefreshChannels: () -> Unit,
+    onUnsubscribeChannel: (String) -> Unit,
+    onMarkChannelEpisodesSeen: (String) -> Unit,
+    onCreatePlaylist: (String, String, List<Track>) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onAddTrackToPlaylist: (String, Track) -> Unit,
+    onRemoveTrackFromPlaylist: (String, String) -> Unit,
+    onPlayPlaylist: (Playlist) -> Unit,
+    onPlayHistoryItem: (HistoryItem) -> Unit,
+    onClearHistory: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onPerformSearch: (String?) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
@@ -155,9 +172,12 @@ fun MobileShell(
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var focusMode by rememberSaveable { mutableStateOf(false) }
-    var queueFilter by rememberSaveable { mutableStateOf("") }
+    var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
     val destinations = MobileDestination.entries
     val currentTrack = state.queue.getOrNull(state.currentIndex)
+    val unseenTotal = remember(state.subscriptions, state.seenEpisodes, state.lastConnectionAt) {
+        LibraryDomain.countNewEpisodes(state.subscriptions, state.seenEpisodes, state.lastConnectionAt).total
+    }
 
     val animatedPrimary by animateColorAsState(targetValue = palette.primary, label = "auraPrimary")
     val animatedSecondary by animateColorAsState(targetValue = palette.secondary, label = "auraSecondary")
@@ -187,11 +207,16 @@ fun MobileShell(
         containerColor = Color.Transparent,
         navigationSuiteItems = {
             destinations.forEachIndexed { idx, dest ->
+                val labelText = if (dest == MobileDestination.CHANNELS && unseenTotal > 0) {
+                    "${dest.label} ($unseenTotal)"
+                } else {
+                    dest.label
+                }
                 item(
                     selected = selectedTab == idx,
                     onClick = { selectedTab = idx },
                     icon = { Icon(dest.icon, contentDescription = dest.label) },
-                    label = { Text(dest.label) },
+                    label = { Text(labelText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
         },
@@ -602,135 +627,52 @@ fun MobileShell(
                             }
                         }
 
-                        MobileDestination.QUEUE -> {
-                            val filteredQueue = remember(state.queue, queueFilter) {
-                                LibraryDomain.filterQueueTracks(state.queue, queueFilter)
-                            }
-                            OutlinedTextField(
-                                value = queueFilter,
-                                onValueChange = { queueFilter = it },
-                                placeholder = { Text("Filtrar cola (${state.queue.size} pistas)...") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(24.dp),
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                                modifier = Modifier.fillMaxWidth(),
+                        MobileDestination.LIBRARY -> {
+                            MobileLibraryTab(
+                                state = state,
+                                bottomPadding = bottomListPadding,
+                                onSelectQueueIndex = { idx ->
+                                    onSelectQueueIndex(idx)
+                                    selectedTab = 0
+                                },
+                                onReorderQueue = onReorderQueue,
+                                onRemoveFromQueue = onRemoveFromQueue,
+                                onPlayTrackNow = { tr ->
+                                    onPlayTrackNow(tr)
+                                    selectedTab = 0
+                                },
+                                onPlayPlaylist = { pl ->
+                                    onPlayPlaylist(pl)
+                                    selectedTab = 0
+                                },
+                                onCreatePlaylist = onCreatePlaylist,
+                                onDeletePlaylist = onDeletePlaylist,
+                                onRemoveTrackFromPlaylist = onRemoveTrackFromPlaylist,
+                                onRequestAddToPlaylist = { tr -> pendingTrackForPlaylist = tr },
+                                onPlayHistoryItem = { item ->
+                                    onPlayHistoryItem(item)
+                                    selectedTab = 0
+                                },
+                                onClearHistory = onClearHistory,
                             )
-                            Spacer(Modifier.height(10.dp))
-                            LazyColumn(
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(bottom = bottomListPadding),
-                            ) {
-                                items(filteredQueue, key = { it.id }) { item ->
-                                    val idx = item.realIdx
-                                    val track = item.track
-                                    val isActive = idx == state.currentIndex
-                                    Card(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                onSelectQueueIndex(idx)
-                                                selectedTab = 0
-                                            },
-                                        shape = MaterialTheme.shapes.large,
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = if (isActive) {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
-                                            },
-                                        ),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            AsyncImage(
-                                                model = track.thumbnailUrl,
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(52.dp)
-                                                    .clip(RoundedCornerShape(14.dp)),
-                                            )
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = track.title,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                                )
-                                                Text(
-                                                    text = "${track.author} · ${TimeFormatting.formatDuration(track.durationSeconds)}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            if (queueFilter.isBlank()) {
-                                                IconButton(
-                                                    onClick = { onReorderQueue(idx, idx - 1) },
-                                                    enabled = idx > 0,
-                                                    modifier = Modifier.size(34.dp),
-                                                ) {
-                                                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Subir")
-                                                }
-                                                IconButton(
-                                                    onClick = { onReorderQueue(idx, idx + 1) },
-                                                    enabled = idx < state.queue.lastIndex,
-                                                    modifier = Modifier.size(34.dp),
-                                                ) {
-                                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Bajar")
-                                                }
-                                            }
-                                            if (state.queue.size > 1) {
-                                                IconButton(
-                                                    onClick = { onRemoveFromQueue(idx) },
-                                                    modifier = Modifier.size(34.dp),
-                                                ) {
-                                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         }
 
                         MobileDestination.CHANNELS -> {
-                            LazyColumn(
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(bottom = bottomListPadding),
-                            ) {
-                                itemsIndexed(state.subscriptions, key = { _, ch -> ch.channelId }) { _, channel ->
-                                    Card(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = MaterialTheme.shapes.large,
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
-                                        ),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.LibraryMusic,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
-                                            Spacer(Modifier.width(14.dp))
-                                            Column {
-                                                Text(channel.name, fontWeight = FontWeight.SemiBold)
-                                                Text(
-                                                    text = "${channel.handle} · ${channel.episodes.size} episodios",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            MobileChannelsTab(
+                                state = state,
+                                isRefreshing = isRefreshingChannels,
+                                bottomPadding = bottomListPadding,
+                                onSubscribeChannel = onSubscribeChannel,
+                                onRefreshChannels = onRefreshChannels,
+                                onUnsubscribeChannel = onUnsubscribeChannel,
+                                onMarkSeen = onMarkChannelEpisodesSeen,
+                                onPlayTrackNow = { tr ->
+                                    onPlayTrackNow(tr)
+                                    selectedTab = 0
+                                },
+                                onEnqueueTrack = onEnqueueTrack,
+                                onRequestAddToPlaylist = { tr -> pendingTrackForPlaylist = tr },
+                            )
                         }
 
                         MobileDestination.SETTINGS -> {
@@ -868,6 +810,13 @@ fun MobileShell(
                                 }
 
                                 item {
+                                    MobileBackupCard(
+                                        onExportBackup = onExportBackup,
+                                        onImportBackup = onImportBackup,
+                                    )
+                                }
+
+                                item {
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = MaterialTheme.shapes.large,
@@ -930,6 +879,16 @@ fun MobileShell(
                 }
 
                 // Persistent Floating Expressive Mini-Player on secondary tabs
+                pendingTrackForPlaylist?.let { targetTrack ->
+                    AddToPlaylistDialog(
+                        track = targetTrack,
+                        playlists = state.playlists,
+                        onAddToPlaylist = onAddTrackToPlaylist,
+                        onCreateAndAdd = { name, tr -> onCreatePlaylist(name, "", listOf(tr)) },
+                        onDismiss = { pendingTrackForPlaylist = null },
+                    )
+                }
+
                 AnimatedVisibility(
                     visible = selectedTab != 0 && currentTrack != null,
                     enter = slideInVertically { it } + fadeIn(),

@@ -27,7 +27,9 @@ import com.pafleraf.auraaudiowave.core.domain.ResolvedAudioSource
 import com.pafleraf.auraaudiowave.core.domain.YouTubeIDExtractor
 import com.pafleraf.auraaudiowave.core.models.DynamicCompressorPreset
 import com.pafleraf.auraaudiowave.core.models.DynamicCompressorSettings
+import com.pafleraf.auraaudiowave.core.models.HistoryItem
 import com.pafleraf.auraaudiowave.core.models.PlaybackSpeedOptions
+import com.pafleraf.auraaudiowave.core.models.Playlist
 import com.pafleraf.auraaudiowave.core.models.RepeatMode
 import com.pafleraf.auraaudiowave.core.models.SleepTimerOption
 import com.pafleraf.auraaudiowave.core.models.ThemeMode
@@ -36,6 +38,7 @@ import com.pafleraf.auraaudiowave.core.models.Track
 import com.pafleraf.auraaudiowave.core.persistence.LocalPersistenceStore
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
 import com.pafleraf.auraaudiowave.data.youtube.YouTubeAudioRepository
+import com.pafleraf.auraaudiowave.data.youtube.YouTubeChannelService
 import com.pafleraf.auraaudiowave.transfer.LocalTransferServer
 import com.pafleraf.auraaudiowave.ui.theme.ArtworkPaletteExtractor
 import com.pafleraf.auraaudiowave.ui.theme.AuraCyan
@@ -77,9 +80,13 @@ data class SearchUiState(
 class AuraAppViewModel(application: Application) : AndroidViewModel(application) {
     private val store = LocalPersistenceStore(File(application.filesDir, "AuraAudioWave"))
     private val youtubeRepo = YouTubeAudioRepository()
+    private val channelService = YouTubeChannelService()
 
     private val _state = MutableStateFlow(PersistedAppState.initialDefault())
     val state: StateFlow<PersistedAppState> = _state.asStateFlow()
+
+    private val _isRefreshingChannels = MutableStateFlow(false)
+    val isRefreshingChannels: StateFlow<Boolean> = _isRefreshingChannels.asStateFlow()
 
     private val _playback = MutableStateFlow(PlaybackUiState())
     val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
@@ -507,6 +514,156 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
             _statusBanner.value = applied.summaryMessage
             applied.summaryMessage
         }
+    }
+
+    fun exportBackupJson(): String {
+        val payload = LibraryBackupService.createBackupPayload(_state.value.toLibrarySnapshot())
+        return LibraryBackupService.encodeBackupJson(payload)
+    }
+
+    // --- Channel Subscriptions (RSS + NewPipe) ---
+
+    fun subscribeToChannel(rawQuery: String) {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return
+        _isRefreshingChannels.value = true
+        viewModelScope.launch {
+            channelService.resolveAndFetchChannel(q)
+                .onSuccess { channel ->
+                    updateState { current ->
+                        val existingIdx = current.subscriptions.indexOfFirst { it.channelId == channel.channelId }
+                        val nextSubs = if (existingIdx >= 0) {
+                            current.subscriptions.mapIndexed { idx, old ->
+                                if (idx == existingIdx) channel.copy(subscribedAt = old.subscribedAt) else old
+                            }
+                        } else {
+                            listOf(channel) + current.subscriptions
+                        }
+                        current.copy(subscriptions = nextSubs)
+                    }
+                    _statusBanner.value = "Suscrito a ${channel.name} (${channel.episodes.size} episodios)"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "No se pudo suscribir al canal"
+                }
+            _isRefreshingChannels.value = false
+        }
+    }
+
+    fun refreshAllChannels() {
+        val currentSubs = _state.value.subscriptions
+        if (currentSubs.isEmpty()) return
+        _isRefreshingChannels.value = true
+        viewModelScope.launch {
+            var updatedCount = 0
+            val refreshed = currentSubs.map { ch ->
+                val res = channelService.resolveAndFetchChannel(ch.channelId, existingSubscribedAt = ch.subscribedAt)
+                res.getOrNull()?.also { updatedCount++ } ?: ch
+            }
+            updateState { it.copy(subscriptions = refreshed) }
+            _statusBanner.value = "Feeds actualizados ($updatedCount/${currentSubs.size} canales)"
+            _isRefreshingChannels.value = false
+        }
+    }
+
+    fun unsubscribeChannel(channelId: String) {
+        updateState { current ->
+            current.copy(subscriptions = current.subscriptions.filterNot { it.channelId == channelId })
+        }
+        _statusBanner.value = "Suscripción eliminada"
+    }
+
+    fun markChannelEpisodesSeen(selectedChannelFilter: String = "all") {
+        updateState { current ->
+            val updatedSeen = LibraryDomain.markChannelEpisodesSeen(
+                subscriptions = current.subscriptions,
+                seenEpisodes = current.seenEpisodes,
+                selectedChannelFilter = selectedChannelFilter,
+            )
+            current.copy(
+                seenEpisodes = updatedSeen,
+                lastConnectionAt = System.currentTimeMillis(),
+            )
+        }
+        _statusBanner.value = "Episodios marcados como vistos"
+    }
+
+    // --- Custom Playlists & History ---
+
+    fun createPlaylist(name: String, description: String = "", tracks: List<Track> = emptyList()) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        updateState { current ->
+            val res = LibraryDomain.createPlaylistEntry(
+                playlists = current.playlists,
+                name = cleanName,
+                description = description.trim(),
+                tracks = tracks,
+            )
+            current.copy(playlists = res.playlists)
+        }
+        _statusBanner.value = "Lista creada: $cleanName"
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        updateState { current ->
+            current.copy(playlists = current.playlists.filterNot { it.id == playlistId })
+        }
+        _statusBanner.value = "Lista eliminada"
+    }
+
+    fun addTrackToPlaylist(playlistId: String, track: Track) {
+        var feedback = ""
+        updateState { current ->
+            val res = LibraryDomain.addTrackToPlaylistEntry(current.playlists, playlistId, track)
+            feedback = if (res.alreadyExists) {
+                "Ya estaba en \"${res.playlistName}\""
+            } else {
+                "Añadido a \"${res.playlistName}\""
+            }
+            current.copy(playlists = res.playlists)
+        }
+        if (feedback.isNotEmpty()) _statusBanner.value = feedback
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, videoId: String) {
+        updateState { current ->
+            val next = current.playlists.map { pl ->
+                if (pl.id == playlistId) pl.copy(tracks = pl.tracks.filterNot { it.videoId == videoId }) else pl
+            }
+            current.copy(playlists = next)
+        }
+    }
+
+    fun playPlaylist(playlist: Playlist) {
+        val tracks = playlist.tracks
+        if (tracks.isEmpty()) {
+            _statusBanner.value = "La lista \"${playlist.name}\" está vacía"
+            return
+        }
+        updateState { current ->
+            val nextQueue = LibraryDomain.prependTracksToQueue(current.queue, tracks)
+            current.copy(queue = nextQueue, currentIndex = 0)
+        }
+        val first = tracks.first()
+        refreshArtworkPalette(first.thumbnailUrl)
+        loadAndPlayTrack(first, startPositionMs = 0L, autoPlay = true)
+        _statusBanner.value = "Reproduciendo lista: ${playlist.name}"
+    }
+
+    fun playHistoryItem(item: HistoryItem) {
+        val resumeMs = (item.lastPosition.coerceAtLeast(0)) * 1000L
+        updateState { current ->
+            val updatedQueue = LibraryDomain.prependTracksToQueue(current.queue, listOf(item.track))
+            current.copy(queue = updatedQueue, currentIndex = 0)
+        }
+        refreshArtworkPalette(item.track.thumbnailUrl)
+        loadAndPlayTrack(item.track, startPositionMs = resumeMs, autoPlay = true)
+    }
+
+    fun clearHistory() {
+        updateState { it.copy(history = emptyList()) }
+        _statusBanner.value = "Historial vaciado"
     }
 
     fun enqueueOrPlayUrl(rawText: String, playNow: Boolean) {

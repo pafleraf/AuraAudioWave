@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
@@ -80,6 +81,8 @@ import com.pafleraf.auraaudiowave.PlaybackUiState
 import com.pafleraf.auraaudiowave.SearchUiState
 import com.pafleraf.auraaudiowave.core.AuraAudioWaveInfo
 import com.pafleraf.auraaudiowave.core.models.DynamicCompressorPreset
+import com.pafleraf.auraaudiowave.core.models.HistoryItem
+import com.pafleraf.auraaudiowave.core.models.Playlist
 import com.pafleraf.auraaudiowave.core.models.TimeFormatting
 import com.pafleraf.auraaudiowave.core.models.Track
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
@@ -100,6 +103,7 @@ private enum class TvDestination(val label: String, val icon: ImageVector) {
     STAGE("En reproducción", Icons.Rounded.GraphicEq),
     SEARCH("Buscar", Icons.Rounded.Search),
     QUEUE("Cola", Icons.AutoMirrored.Rounded.QueueMusic),
+    LIBRARY("Listas e Historial", Icons.Rounded.LibraryMusic),
     CHANNELS("Canales", Icons.Rounded.Subscriptions),
     TRANSFER("Enviar (QR)", Icons.Rounded.QrCode2),
     SETTINGS("DSP y Ajustes", Icons.Rounded.Settings),
@@ -120,6 +124,7 @@ fun TvShell(
     playback: PlaybackUiState,
     search: SearchUiState,
     palette: AuraPaletteColors,
+    isRefreshingChannels: Boolean,
     transferServerUrl: String?,
     statusBanner: String?,
     onTogglePlayPause: () -> Unit,
@@ -132,6 +137,12 @@ fun TvShell(
     onCycleSleepTimer: () -> Unit,
     onSelectCompressor: (DynamicCompressorPreset, Boolean) -> Unit,
     onToggleTransferServer: () -> Unit,
+    onSubscribeChannel: (String) -> Unit,
+    onRefreshChannels: () -> Unit,
+    onMarkChannelEpisodesSeen: (String) -> Unit,
+    onPlayPlaylist: (Playlist) -> Unit,
+    onSaveQueueAsPlaylist: () -> Unit,
+    onPlayHistoryItem: (HistoryItem) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onPerformSearch: (String?) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
@@ -602,36 +613,33 @@ fun TvShell(
                             }
                         }
 
+                        TvDestination.LIBRARY -> {
+                            TvLibrarySection(
+                                state = state,
+                                onPlayPlaylist = { pl ->
+                                    onPlayPlaylist(pl)
+                                    selectedSection = 0
+                                },
+                                onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
+                                onPlayHistoryItem = { item ->
+                                    onPlayHistoryItem(item)
+                                    selectedSection = 0
+                                },
+                            )
+                        }
+
                         TvDestination.CHANNELS -> {
-                            Text("Canales suscritos", style = MaterialTheme.typography.headlineSmall)
-                            Spacer(Modifier.height(16.dp))
-                            LazyRow(
-                                modifier = Modifier.focusRestorer(),
-                                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                            ) {
-                                itemsIndexed(state.subscriptions, key = { _, ch -> ch.channelId }) { _, channel ->
-                                    Card(
-                                        onClick = {},
-                                        border = CardDefaults.border(
-                                            focusedBorder = Border(
-                                                border = BorderStroke(3.dp, AuraCyan),
-                                                shape = RoundedCornerShape(20.dp),
-                                            ),
-                                        ),
-                                        modifier = Modifier.width(280.dp),
-                                    ) {
-                                        Column(modifier = Modifier.padding(20.dp)) {
-                                            Text(channel.name, style = MaterialTheme.typography.titleLarge)
-                                            Spacer(Modifier.height(6.dp))
-                                            Text(
-                                                text = "${channel.handle} · ${channel.episodes.size} episodios",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = AuraTextSecondary,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            TvChannelsSection(
+                                state = state,
+                                isRefreshing = isRefreshingChannels,
+                                onSubscribeChannel = onSubscribeChannel,
+                                onRefreshChannels = onRefreshChannels,
+                                onMarkSeen = onMarkChannelEpisodesSeen,
+                                onPlayTrackNow = { tr ->
+                                    onPlayTrackNow(tr)
+                                    selectedSection = 0
+                                },
+                            )
                         }
 
                         TvDestination.TRANSFER -> {
