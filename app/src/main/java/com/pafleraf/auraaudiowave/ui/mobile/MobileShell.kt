@@ -54,6 +54,8 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -226,16 +228,25 @@ fun MobileShell(
         containerColor = Color.Transparent,
         navigationSuiteItems = {
             destinations.forEachIndexed { idx, dest ->
-                val labelText = if (dest == MobileDestination.CHANNELS && unseenTotal > 0) {
-                    "${dest.label} ($unseenTotal)"
-                } else {
-                    dest.label
-                }
                 item(
                     selected = selectedTab == idx,
                     onClick = { selectedTab = idx },
-                    icon = { Icon(dest.icon, contentDescription = dest.label) },
-                    label = { Text(labelText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    alwaysShowLabel = false,
+                    icon = {
+                        if (dest == MobileDestination.CHANNELS && unseenTotal > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge {
+                                        Text(if (unseenTotal > 99) "99+" else unseenTotal.toString())
+                                    }
+                                },
+                            ) {
+                                Icon(dest.icon, contentDescription = dest.label)
+                            }
+                        } else {
+                            Icon(dest.icon, contentDescription = dest.label)
+                        }
+                    },
                 )
             }
         },
