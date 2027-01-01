@@ -1,21 +1,29 @@
 package com.pafleraf.auraaudiowave
 
+import android.Manifest
 import android.app.UiModeManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
 import com.pafleraf.auraaudiowave.ui.mobile.MobileShell
 import com.pafleraf.auraaudiowave.ui.theme.AuraAudioWaveTheme
 import com.pafleraf.auraaudiowave.ui.tv.TvShell
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AuraAppViewModel by viewModels()
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* handled gracefully */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,15 +33,39 @@ class MainActivity : ComponentActivity() {
         val uiModeManager = getSystemService(UI_MODE_SERVICE) as? UiModeManager
         val isTelevision = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
 
+        if (!isTelevision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
         setContent {
             val state by viewModel.state.collectAsState()
+            val playback by viewModel.playback.collectAsState()
+            val search by viewModel.search.collectAsState()
+            val palette by viewModel.palette.collectAsState()
             val statusBanner by viewModel.statusBanner.collectAsState()
 
             if (isTelevision) {
                 TvShell(
                     state = state,
-                    onSelectQueueIndex = viewModel::selectQueueIndex,
+                    playback = playback,
+                    search = search,
+                    palette = palette,
+                    onTogglePlayPause = viewModel::togglePlayPause,
+                    onSkipPrevious = viewModel::skipPrevious,
+                    onSkipNext = viewModel::skipNext,
+                    onSelectQueueIndex = { idx -> viewModel.selectQueueIndex(idx, autoPlay = true) },
+                    onCycleSpeed = viewModel::cyclePlaybackSpeed,
+                    onCycleSleepTimer = viewModel::cycleSleepTimer,
                     onSelectCompressor = viewModel::selectCompressorPreset,
+                    onSearchQueryChange = viewModel::updateSearchQuery,
+                    onPerformSearch = viewModel::performSearch,
+                    onPlayTrackNow = viewModel::playTrackNow,
                 )
             } else {
                 AuraAudioWaveTheme(
@@ -42,13 +74,29 @@ class MainActivity : ComponentActivity() {
                 ) {
                     MobileShell(
                         state = state,
+                        playback = playback,
+                        search = search,
+                        palette = palette,
                         statusBanner = statusBanner,
-                        onSelectQueueIndex = viewModel::selectQueueIndex,
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                        onSkipPrevious = viewModel::skipPrevious,
+                        onSkipNext = viewModel::skipNext,
+                        onSeekTo = viewModel::seekTo,
+                        onSeekRelative = viewModel::seekRelative,
+                        onSelectQueueIndex = { idx -> viewModel.selectQueueIndex(idx, autoPlay = true) },
+                        onRemoveFromQueue = viewModel::removeFromQueue,
                         onCycleRepeat = viewModel::cycleRepeatMode,
+                        onCycleSpeed = viewModel::cyclePlaybackSpeed,
+                        onCycleSleepTimer = viewModel::cycleSleepTimer,
                         onSelectCompressor = viewModel::selectCompressorPreset,
                         onSelectThemeMode = viewModel::selectThemeMode,
                         onTogglePureOled = viewModel::togglePureOled,
+                        onSearchQueryChange = viewModel::updateSearchQuery,
+                        onPerformSearch = viewModel::performSearch,
+                        onPlayTrackNow = viewModel::playTrackNow,
+                        onEnqueueTrack = viewModel::enqueueTrack,
                         onDismissBanner = viewModel::dismissBanner,
+                        onDismissError = viewModel::dismissPlaybackError,
                     )
                 }
             }

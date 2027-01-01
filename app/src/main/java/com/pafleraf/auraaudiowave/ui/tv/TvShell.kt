@@ -1,5 +1,6 @@
 package com.pafleraf.auraaudiowave.ui.tv
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,16 +16,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Border
@@ -55,13 +65,17 @@ import androidx.tv.material3.Text
 import androidx.tv.material3.darkColorScheme
 import androidx.tv.material3.rememberDrawerState
 import coil.compose.AsyncImage
+import com.pafleraf.auraaudiowave.PlaybackUiState
+import com.pafleraf.auraaudiowave.SearchUiState
 import com.pafleraf.auraaudiowave.core.AuraAudioWaveInfo
 import com.pafleraf.auraaudiowave.core.models.DynamicCompressorPreset
 import com.pafleraf.auraaudiowave.core.models.TimeFormatting
+import com.pafleraf.auraaudiowave.core.models.Track
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
 import com.pafleraf.auraaudiowave.ui.theme.AuraAmbientBackground
 import com.pafleraf.auraaudiowave.ui.theme.AuraCyan
 import com.pafleraf.auraaudiowave.ui.theme.AuraObsidian
+import com.pafleraf.auraaudiowave.ui.theme.AuraPaletteColors
 import com.pafleraf.auraaudiowave.ui.theme.AuraSurface
 import com.pafleraf.auraaudiowave.ui.theme.AuraTextPrimary
 import com.pafleraf.auraaudiowave.ui.theme.AuraTextSecondary
@@ -69,22 +83,45 @@ import com.pafleraf.auraaudiowave.ui.theme.AuraViolet
 
 private enum class TvDestination(val label: String, val icon: ImageVector) {
     STAGE("En reproducción", Icons.Rounded.GraphicEq),
+    SEARCH("Buscar", Icons.Rounded.Search),
     QUEUE("Cola", Icons.AutoMirrored.Rounded.QueueMusic),
     CHANNELS("Canales", Icons.Rounded.Subscriptions),
     SETTINGS("DSP y Ajustes", Icons.Rounded.Settings),
 }
 
+private val TvQuickSearchTags = listOf(
+    "Lofi Hip Hop",
+    "Synthwave Radio",
+    "Ambient Study",
+    "Retro VGM OST",
+    "Jazz Café",
+)
+
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun TvShell(
     state: PersistedAppState,
+    playback: PlaybackUiState,
+    search: SearchUiState,
+    palette: AuraPaletteColors,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
+    onCycleSpeed: () -> Unit,
+    onCycleSleepTimer: () -> Unit,
     onSelectCompressor: (DynamicCompressorPreset, Boolean) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onPerformSearch: (String?) -> Unit,
+    onPlayTrackNow: (Track) -> Unit,
 ) {
     var selectedSection by rememberSaveable { mutableIntStateOf(0) }
     val destinations = TvDestination.entries
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val currentTrack = state.queue.getOrNull(state.currentIndex)
+
+    val animatedPrimary by animateColorAsState(targetValue = palette.primary, label = "tvAuraPrimary")
+    val animatedSecondary by animateColorAsState(targetValue = palette.secondary, label = "tvAuraSecondary")
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -100,10 +137,9 @@ fun TvShell(
     ) {
         AuraAmbientBackground(
             baseColor = AuraObsidian,
-            accentPrimary = AuraCyan,
-            accentSecondary = AuraViolet,
+            accentPrimary = animatedPrimary,
+            accentSecondary = animatedSecondary,
         ) {
-            // Canonical Google TV ModalNavigationDrawer (collapses to icon rail, expands on D-pad Left)
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 drawerContent = {
@@ -121,10 +157,7 @@ fun TvShell(
                                     drawerState.setValue(DrawerValue.Closed)
                                 },
                                 leadingContent = {
-                                    Icon(
-                                        imageVector = dest.icon,
-                                        contentDescription = dest.label,
-                                    )
+                                    Icon(imageVector = dest.icon, contentDescription = dest.label)
                                 },
                             ) {
                                 Text(dest.label, maxLines = 1)
@@ -133,7 +166,7 @@ fun TvShell(
                     }
                 },
             ) {
-                // 10-foot overscan-safe content container (48dp horizontal, 32dp vertical)
+                // 10-foot overscan-safe content container
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -149,18 +182,30 @@ fun TvShell(
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold,
                         )
+                        val badge = buildString {
+                            append("Google TV · Solo audio")
+                            playback.activeCodecLabel?.let { append(" · $it") }
+                            if (state.compressorSettings.enabled) {
+                                append(" · DSP ${state.compressorSettings.preset.label}")
+                            }
+                        }
                         Text(
-                            text = if (state.compressorSettings.enabled) {
-                                "Google TV · Solo audio · DSP ${state.compressorSettings.preset.label}"
-                            } else {
-                                "Google TV · Solo audio"
-                            },
+                            text = badge,
                             style = MaterialTheme.typography.labelLarge,
                             color = AuraCyan,
                         )
                     }
 
-                    Spacer(Modifier.height(24.dp))
+                    if (playback.errorMessage != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = playback.errorMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFFCA5A5),
+                        )
+                    }
+
+                    Spacer(Modifier.height(22.dp))
 
                     when (destinations[selectedSection]) {
                         TvDestination.STAGE -> {
@@ -168,11 +213,14 @@ fun TvShell(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .focusRestorer(),
-                                verticalArrangement = Arrangement.spacedBy(28.dp),
+                                verticalArrangement = Arrangement.spacedBy(26.dp),
                             ) {
-                                // Hero Ambient Audio Stage
                                 item {
                                     if (currentTrack != null) {
+                                        val durMs = playback.durationMs.coerceAtLeast(1L)
+                                        val progress = (playback.currentPositionMs.toFloat() / durMs.toFloat())
+                                            .coerceIn(0f, 1f)
+
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -182,13 +230,19 @@ fun TvShell(
                                                 contentDescription = currentTrack.title,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
-                                                    .size(240.dp)
+                                                    .size(236.dp)
                                                     .clip(RoundedCornerShape(28.dp)),
                                             )
                                             Spacer(Modifier.width(36.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = "EN REPRODUCCIÓN",
+                                                    text = when {
+                                                        playback.isResolvingStream -> "EXTRAYENDO AUDIO YOUTUBE..."
+                                                        playback.isBuffering -> "CARGANDO BUFFER..."
+                                                        playback.isLiveStream -> "EN DIRECTO · SOLO AUDIO"
+                                                        playback.isPlaying -> "REPRODUCIENDO AHORA"
+                                                        else -> "EN PAUSA"
+                                                    },
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = AuraCyan,
                                                 )
@@ -199,36 +253,67 @@ fun TvShell(
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
-                                                Spacer(Modifier.height(8.dp))
+                                                Spacer(Modifier.height(6.dp))
                                                 Text(
-                                                    text = "${currentTrack.author} · ${TimeFormatting.formatDuration(currentTrack.durationSeconds)}",
+                                                    text = currentTrack.author,
                                                     style = MaterialTheme.typography.titleMedium,
                                                     color = AuraTextSecondary,
                                                 )
-                                                Spacer(Modifier.height(20.dp))
-                                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                                    Button(onClick = {
-                                                        if (state.currentIndex > 0) {
-                                                            onSelectQueueIndex(state.currentIndex - 1)
-                                                        }
-                                                    }) {
+                                                Spacer(Modifier.height(14.dp))
+                                                LinearProgressIndicator(
+                                                    progress = { if (playback.isLiveStream) 1f else progress },
+                                                    color = AuraCyan,
+                                                    trackColor = AuraSurface,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(6.dp)
+                                                        .clip(RoundedCornerShape(50)),
+                                                )
+                                                Spacer(Modifier.height(6.dp))
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        text = TimeFormatting.formatDuration(playback.currentPositionMs / 1000.0),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = AuraTextSecondary,
+                                                    )
+                                                    Text(
+                                                        text = TimeFormatting.formatDuration(durMs / 1000.0),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = AuraTextSecondary,
+                                                    )
+                                                }
+                                                Spacer(Modifier.height(18.dp))
+                                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                                    Button(onClick = onSkipPrevious) {
                                                         Icon(Icons.Rounded.SkipPrevious, contentDescription = null)
-                                                        Spacer(Modifier.width(8.dp))
+                                                        Spacer(Modifier.width(6.dp))
                                                         Text("Anterior")
                                                     }
-                                                    Button(onClick = {}) {
-                                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                                        Spacer(Modifier.width(8.dp))
-                                                        Text("Reproducir")
+                                                    Button(onClick = onTogglePlayPause) {
+                                                        Icon(
+                                                            imageVector = if (playback.isPlaying) {
+                                                                Icons.Rounded.Pause
+                                                            } else {
+                                                                Icons.Rounded.PlayArrow
+                                                            },
+                                                            contentDescription = null,
+                                                        )
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(if (playback.isPlaying) "Pausar" else "Reproducir")
                                                     }
-                                                    Button(onClick = {
-                                                        if (state.currentIndex < state.queue.lastIndex) {
-                                                            onSelectQueueIndex(state.currentIndex + 1)
-                                                        }
-                                                    }) {
+                                                    Button(onClick = onSkipNext) {
                                                         Icon(Icons.Rounded.SkipNext, contentDescription = null)
-                                                        Spacer(Modifier.width(8.dp))
+                                                        Spacer(Modifier.width(6.dp))
                                                         Text("Siguiente")
+                                                    }
+                                                    Button(onClick = onCycleSpeed) {
+                                                        Text("${state.playbackRate}x")
+                                                    }
+                                                    Button(onClick = onCycleSleepTimer) {
+                                                        Text(playback.sleepTimer.label)
                                                     }
                                                 }
                                             }
@@ -236,7 +321,6 @@ fun TvShell(
                                     }
                                 }
 
-                                // Canonical TV horizontal row below Hero ("A continuación en cola")
                                 item {
                                     Column {
                                         Text(
@@ -259,7 +343,7 @@ fun TvShell(
                                                         ),
                                                     ),
                                                     shape = CardDefaults.shape(RoundedCornerShape(18.dp)),
-                                                    modifier = Modifier.width(260.dp),
+                                                    modifier = Modifier.width(250.dp),
                                                 ) {
                                                     Column(modifier = Modifier.padding(14.dp)) {
                                                         AsyncImage(
@@ -268,7 +352,7 @@ fun TvShell(
                                                             contentScale = ContentScale.Crop,
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
-                                                                .height(124.dp)
+                                                                .height(118.dp)
                                                                 .clip(RoundedCornerShape(12.dp)),
                                                         )
                                                         Spacer(Modifier.height(10.dp))
@@ -286,6 +370,99 @@ fun TvShell(
                                                         )
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        TvDestination.SEARCH -> {
+                            Text("Buscar audio en YouTube", style = MaterialTheme.typography.headlineSmall)
+                            Spacer(Modifier.height(14.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = search.query,
+                                    onValueChange = onSearchQueryChange,
+                                    placeholder = { Text("Escribe o usa el micrófono del mando...") },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = AuraTextPrimary,
+                                        unfocusedTextColor = AuraTextPrimary,
+                                        focusedBorderColor = AuraCyan,
+                                        unfocusedBorderColor = AuraTextSecondary,
+                                    ),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { onPerformSearch(null) }),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(onClick = { onPerformSearch(null) }) {
+                                    Icon(Icons.Rounded.Search, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Buscar")
+                                }
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            LazyRow(
+                                modifier = Modifier.focusRestorer(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                items(TvQuickSearchTags) { tag ->
+                                    Button(onClick = { onPerformSearch(tag) }) {
+                                        Text(tag)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(18.dp))
+                            if (search.isSearching) {
+                                Text("Buscando en YouTube...", color = AuraCyan)
+                            } else if (search.errorMessage != null) {
+                                Text(search.errorMessage, color = Color(0xFFFCA5A5))
+                            } else {
+                                LazyRow(
+                                    modifier = Modifier.focusRestorer(),
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                ) {
+                                    items(search.results, key = { it.videoId }) { track ->
+                                        Card(
+                                            onClick = {
+                                                onPlayTrackNow(track)
+                                                selectedSection = 0
+                                            },
+                                            border = CardDefaults.border(
+                                                focusedBorder = Border(
+                                                    border = BorderStroke(3.dp, AuraCyan),
+                                                    shape = RoundedCornerShape(18.dp),
+                                                ),
+                                            ),
+                                            modifier = Modifier.width(260.dp),
+                                        ) {
+                                            Column(modifier = Modifier.padding(14.dp)) {
+                                                AsyncImage(
+                                                    model = track.thumbnailUrl,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(126.dp)
+                                                        .clip(RoundedCornerShape(12.dp)),
+                                                )
+                                                Spacer(Modifier.height(10.dp))
+                                                Text(
+                                                    text = track.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${track.author} · ${TimeFormatting.formatDuration(track.durationSeconds)}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = AuraTextSecondary,
+                                                    maxLines = 1,
+                                                )
                                             }
                                         }
                                     }

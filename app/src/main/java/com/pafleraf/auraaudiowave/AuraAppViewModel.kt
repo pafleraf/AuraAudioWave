@@ -1,45 +1,369 @@
 package com.pafleraf.auraaudiowave
 
 import android.app.Application
+import android.content.ComponentName
+import android.net.Uri
+import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.pafleraf.auraaudiowave.audio.AuraPlaybackService
+import com.pafleraf.auraaudiowave.core.AuraJson
 import com.pafleraf.auraaudiowave.core.domain.LibraryDomain
+import com.pafleraf.auraaudiowave.core.domain.PlaybackAdapterKind
 import com.pafleraf.auraaudiowave.core.domain.PlaybackDomain
+import com.pafleraf.auraaudiowave.core.domain.PrevTrackAction
+import com.pafleraf.auraaudiowave.core.domain.ResolvedAudioSource
 import com.pafleraf.auraaudiowave.core.domain.YouTubeIDExtractor
 import com.pafleraf.auraaudiowave.core.models.DynamicCompressorPreset
 import com.pafleraf.auraaudiowave.core.models.DynamicCompressorSettings
+import com.pafleraf.auraaudiowave.core.models.PlaybackSpeedOptions
+import com.pafleraf.auraaudiowave.core.models.RepeatMode
+import com.pafleraf.auraaudiowave.core.models.SleepTimerOption
+import com.pafleraf.auraaudiowave.core.models.ThemeMode
+import com.pafleraf.auraaudiowave.core.models.TimeFormatting
 import com.pafleraf.auraaudiowave.core.models.Track
 import com.pafleraf.auraaudiowave.core.persistence.LocalPersistenceStore
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
+import com.pafleraf.auraaudiowave.data.youtube.YouTubeAudioRepository
+import com.pafleraf.auraaudiowave.ui.theme.ArtworkPaletteExtractor
+import com.pafleraf.auraaudiowave.ui.theme.AuraCyan
+import com.pafleraf.auraaudiowave.ui.theme.AuraPaletteColors
+import com.pafleraf.auraaudiowave.ui.theme.AuraViolet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
 import java.io.File
+
+data class PlaybackUiState(
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val isResolvingStream: Boolean = false,
+    val isLiveStream: Boolean = false,
+    val currentPositionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val activeCodecLabel: String? = null,
+    val activeBitrateKbps: Int? = null,
+    val sleepTimer: SleepTimerOption = SleepTimerOption.Off,
+    val sleepTimerRemainingSec: Int? = null,
+    val errorMessage: String? = null,
+)
+
+data class SearchUiState(
+    val query: String = "",
+    val isSearching: Boolean = false,
+    val results: List<Track> = emptyList(),
+    val errorMessage: String? = null,
+)
 
 class AuraAppViewModel(application: Application) : AndroidViewModel(application) {
     private val store = LocalPersistenceStore(File(application.filesDir, "AuraAudioWave"))
+    private val youtubeRepo = YouTubeAudioRepository()
 
     private val _state = MutableStateFlow(PersistedAppState.initialDefault())
     val state: StateFlow<PersistedAppState> = _state.asStateFlow()
 
+    private val _playback = MutableStateFlow(PlaybackUiState())
+    val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
+
+    private val _search = MutableStateFlow(SearchUiState())
+    val search: StateFlow<SearchUiState> = _search.asStateFlow()
+
+    private val _palette = MutableStateFlow(AuraPaletteColors(AuraCyan, AuraViolet))
+    val palette: StateFlow<AuraPaletteColors> = _palette.asStateFlow()
+
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private var activeTrackIdLoaded: String? = null
+    private var loadTrackJob: Job? = null
+    private var retriedCurrentTrack = false
+    private var sleepTimerEndAtMs: Long? = null
+    private var accumulatedListenTicks = 0
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _playback.update { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            _playback.update {
+                it.copy(
+                    isBuffering = playbackState == Player.STATE_BUFFERING,
+                )
+            }
+            if (playbackState == Player.STATE_ENDED) {
+                handleTrackEnded()
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val currentTrack = currentTrack()
+            if (currentTrack != null && !retriedCurrentTrack && !currentTrack.isLocalVgmTrack) {
+                retriedCurrentTrack = true
+                youtubeRepo.invalidateStream(currentTrack.videoId)
+                val resumeMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                loadAndPlayTrack(currentTrack, startPositionMs = resumeMs, autoPlay = true, forceRefresh = true)
+            } else {
+                _playback.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        isResolvingStream = false,
+                        errorMessage = "Error de reproducción: ${error.localizedMessage ?: "stream no disponible"}",
+                    )
+                }
+            }
+        }
+    }
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = store.loadState()
             _state.value = loaded
+            loaded.queue.getOrNull(loaded.currentIndex)?.let { track ->
+                refreshArtworkPalette(track.thumbnailUrl)
+            }
+        }
+        connectMediaController()
+        startProgressLoop()
+    }
+
+    private fun connectMediaController() {
+        val app = getApplication<Application>()
+        val token = SessionToken(app, ComponentName(app, AuraPlaybackService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                runCatching { future.get() }.onSuccess { controller ->
+                    mediaController = controller
+                    controller.addListener(playerListener)
+                    controller.setPlaybackSpeed(_state.value.playbackRate.toFloat())
+                    pushCompressorSettingsToService(_state.value.compressorSettings)
+                    _playback.update {
+                        it.copy(
+                            isPlaying = controller.isPlaying,
+                            currentPositionMs = controller.currentPosition.coerceAtLeast(0L),
+                            durationMs = controller.duration.coerceAtLeast(0L),
+                        )
+                    }
+                }
+            },
+            ContextCompat.getMainExecutor(app),
+        )
+    }
+
+    private fun startProgressLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(500L)
+                val controller = mediaController ?: continue
+                val posMs = controller.currentPosition.coerceAtLeast(0L)
+                val durMs = controller.duration.takeIf { it > 0L }
+                    ?: ((currentTrack()?.durationSeconds ?: 0.0) * 1000.0).toLong()
+
+                // Sleep timer countdown + 5-second fade out
+                val endAt = sleepTimerEndAtMs
+                var remainingSec: Int? = null
+                if (endAt != null) {
+                    val remainingMs = endAt - System.currentTimeMillis()
+                    if (remainingMs <= 0L) {
+                        controller.pause()
+                        controller.volume = 1f
+                        sleepTimerEndAtMs = null
+                        _playback.update {
+                            it.copy(sleepTimer = SleepTimerOption.Off, sleepTimerRemainingSec = null)
+                        }
+                        _statusBanner.value = "Temporizador finalizado · reproducción pausada"
+                    } else {
+                        remainingSec = ((remainingMs + 999L) / 1000L).toInt()
+                        if (remainingMs <= 5_000L && controller.isPlaying) {
+                            controller.volume = (remainingMs / 5_000f).coerceIn(0.05f, 1f)
+                        }
+                    }
+                }
+
+                _playback.update {
+                    it.copy(
+                        currentPositionMs = posMs,
+                        durationMs = durMs,
+                        sleepTimerRemainingSec = remainingSec,
+                    )
+                }
+
+                if (controller.isPlaying) {
+                    accumulatedListenTicks++
+                    if (accumulatedListenTicks >= 10) { // every ~5 seconds
+                        val elapsedSeconds = 5
+                        accumulatedListenTicks = 0
+                        recordListeningProgress(posMs, elapsedSeconds)
+                    }
+                }
+            }
         }
     }
 
-    fun selectQueueIndex(index: Int) {
+    private fun recordListeningProgress(positionMs: Long, elapsedSeconds: Int) {
+        val track = currentTrack() ?: return
+        val posSec = (positionMs / 1000L).toInt()
+        val todayKey = TimeFormatting.localDateKey()
         updateState { current ->
-            if (index !in current.queue.indices) current
-            else current.copy(currentIndex = index)
+            val nextPositions = current.savedPositions.toMutableMap().apply {
+                put(track.videoId, posSec)
+            }
+            val nextDaily = current.dailyListeningSeconds.toMutableMap().apply {
+                put(todayKey, (this[todayKey] ?: 0) + elapsedSeconds)
+            }
+            current.copy(
+                savedPositions = nextPositions,
+                dailyListeningSeconds = LibraryDomain.pruneDailyListeningRecord(nextDaily),
+            )
         }
+    }
+
+    private fun handleTrackEnded() {
+        if (_playback.value.sleepTimer == SleepTimerOption.EndOfTrack) {
+            setSleepTimer(SleepTimerOption.Off)
+            _statusBanner.value = "Fin de pista · temporizador completado"
+            return
+        }
+
+        val currentState = _state.value
+        if (currentState.repeatMode == RepeatMode.ONE) {
+            mediaController?.seekTo(0L)
+            mediaController?.play()
+            return
+        }
+
+        val next = PlaybackDomain.resolveNextTrackIndex(
+            currentIndex = currentState.currentIndex,
+            queueLength = currentState.queue.size,
+            repeatMode = currentState.repeatMode,
+        )
+        next.nextIndex?.let { idx ->
+            selectQueueIndex(idx, autoPlay = true)
+        }
+    }
+
+    fun togglePlayPause() {
+        val controller = mediaController
+        val track = currentTrack() ?: return
+        if (controller == null) {
+            _statusBanner.value = "Inicializando motor de audio..."
+            return
+        }
+
+        if (activeTrackIdLoaded != track.videoId || controller.mediaItemCount == 0) {
+            val savedSec = _state.value.savedPositions[track.videoId] ?: 0
+            loadAndPlayTrack(track, startPositionMs = savedSec * 1000L, autoPlay = true)
+            return
+        }
+
+        if (controller.isPlaying) {
+            controller.pause()
+        } else {
+            controller.volume = 1f
+            controller.play()
+        }
+    }
+
+    fun selectQueueIndex(index: Int, autoPlay: Boolean = true) {
+        val currentQueue = _state.value.queue
+        if (index !in currentQueue.indices) return
+        val track = currentQueue[index]
+        updateState { it.copy(currentIndex = index) }
+        refreshArtworkPalette(track.thumbnailUrl)
+        val savedSec = _state.value.savedPositions[track.videoId] ?: 0
+        loadAndPlayTrack(track, startPositionMs = savedSec * 1000L, autoPlay = autoPlay)
+    }
+
+    fun skipNext() {
+        val s = _state.value
+        val next = PlaybackDomain.resolveNextTrackIndex(s.currentIndex, s.queue.size, s.repeatMode)
+        next.nextIndex?.let { idx ->
+            selectQueueIndex(idx, autoPlay = true)
+        }
+    }
+
+    fun skipPrevious() {
+        val s = _state.value
+        val currentSec = (mediaController?.currentPosition ?: 0L) / 1000.0
+        when (val action = PlaybackDomain.resolvePrevTrackAction(s.currentIndex, s.queue.size, currentSec, s.repeatMode)) {
+            PrevTrackAction.Restart -> seekTo(0L)
+            is PrevTrackAction.SwitchTo -> selectQueueIndex(action.index, autoPlay = true)
+            PrevTrackAction.Noop -> Unit
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        mediaController?.seekTo(safePos)
+        _playback.update { it.copy(currentPositionMs = safePos) }
+    }
+
+    fun seekRelative(deltaMs: Long) {
+        val current = mediaController?.currentPosition ?: _playback.value.currentPositionMs
+        val maxDur = _playback.value.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        seekTo((current + deltaMs).coerceIn(0L, maxDur))
+    }
+
+    fun setPlaybackSpeed(rate: Double) {
+        val sanitized = PlaybackSpeedOptions.sanitized(rate)
+        mediaController?.setPlaybackSpeed(sanitized.toFloat())
+        updateState { it.copy(playbackRate = sanitized) }
+    }
+
+    fun cyclePlaybackSpeed() {
+        val all = PlaybackSpeedOptions.all
+        val currentIdx = all.indexOf(_state.value.playbackRate).takeIf { it >= 0 } ?: 2
+        val nextRate = all[(currentIdx + 1) % all.size]
+        setPlaybackSpeed(nextRate)
+    }
+
+    fun setSleepTimer(option: SleepTimerOption) {
+        mediaController?.volume = 1f
+        when (option) {
+            SleepTimerOption.Off -> {
+                sleepTimerEndAtMs = null
+                _playback.update { it.copy(sleepTimer = option, sleepTimerRemainingSec = null) }
+            }
+
+            is SleepTimerOption.Minutes -> {
+                sleepTimerEndAtMs = System.currentTimeMillis() + option.minutes * 60_000L
+                _playback.update {
+                    it.copy(sleepTimer = option, sleepTimerRemainingSec = option.minutes * 60)
+                }
+            }
+
+            SleepTimerOption.EndOfTrack -> {
+                sleepTimerEndAtMs = null
+                _playback.update { it.copy(sleepTimer = option, sleepTimerRemainingSec = null) }
+            }
+        }
+    }
+
+    fun cycleSleepTimer() {
+        val options = SleepTimerOption.standardOptions
+        val idx = options.indexOf(_playback.value.sleepTimer).takeIf { it >= 0 } ?: 0
+        setSleepTimer(options[(idx + 1) % options.size])
     }
 
     fun cycleRepeatMode() {
@@ -49,24 +373,83 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectCompressorPreset(preset: DynamicCompressorPreset, enabled: Boolean) {
-        updateState { current ->
-            current.copy(
-                compressorSettings = DynamicCompressorSettings.withPreset(preset, enabled),
-            )
-        }
+        val nextSettings = DynamicCompressorSettings.withPreset(preset, enabled)
+        updateState { current -> current.copy(compressorSettings = nextSettings) }
+        pushCompressorSettingsToService(nextSettings)
     }
 
-    fun selectThemeMode(themeMode: com.pafleraf.auraaudiowave.core.models.ThemeMode) {
-        updateState { current ->
-            current.copy(themeMode = themeMode)
-        }
+    fun selectThemeMode(themeMode: ThemeMode) {
+        updateState { it.copy(themeMode = themeMode) }
     }
 
     fun togglePureOled(enabled: Boolean) {
         updateState { current ->
-            current.copy(
-                nightDimSettings = current.nightDimSettings.copy(pureOledBlack = enabled),
-            )
+            current.copy(nightDimSettings = current.nightDimSettings.copy(pureOledBlack = enabled))
+        }
+    }
+
+    // --- YouTube Search & URL Ingestion ---
+
+    fun updateSearchQuery(query: String) {
+        _search.update { it.copy(query = query) }
+    }
+
+    fun performSearch(overrideQuery: String? = null) {
+        val q = (overrideQuery ?: _search.value.query).trim()
+        if (q.isEmpty()) return
+        _search.update { it.copy(query = q, isSearching = true, errorMessage = null) }
+
+        viewModelScope.launch {
+            youtubeRepo.searchYouTube(q)
+                .onSuccess { results ->
+                    _search.update {
+                        it.copy(
+                            isSearching = false,
+                            results = results,
+                            errorMessage = if (results.isEmpty()) "Sin resultados para \"$q\"" else null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _search.update {
+                        it.copy(
+                            isSearching = false,
+                            errorMessage = "Error buscando en YouTube: ${err.localizedMessage ?: "sin conexión"}",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun playTrackNow(track: Track) {
+        updateState { current ->
+            val updatedQueue = LibraryDomain.prependTracksToQueue(current.queue, listOf(track))
+            current.copy(queue = updatedQueue, currentIndex = 0)
+        }
+        refreshArtworkPalette(track.thumbnailUrl)
+        loadAndPlayTrack(track, startPositionMs = 0L, autoPlay = true)
+    }
+
+    fun enqueueTrack(track: Track) {
+        updateState { current ->
+            val result = LibraryDomain.appendTracksToQueue(current.queue, listOf(track))
+            current.copy(queue = result.queue)
+        }
+        _statusBanner.value = "Añadido a la cola: ${track.title}"
+    }
+
+    fun removeFromQueue(index: Int) {
+        val current = _state.value
+        val result = LibraryDomain.removeTrackFromQueue(current.queue, current.currentIndex, index)
+        if (result.error != null) {
+            _statusBanner.value = result.error
+            return
+        }
+        updateState { it.copy(queue = result.queue, currentIndex = result.currentIndex) }
+        if (result.removedCurrent) {
+            result.queue.getOrNull(result.currentIndex)?.let { nextTrack ->
+                loadAndPlayTrack(nextTrack, startPositionMs = 0L, autoPlay = _playback.value.isPlaying)
+            }
         }
     }
 
@@ -77,23 +460,224 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        val track = Track(
-            videoId = videoId,
-            url = "https://www.youtube.com/watch?v=$videoId",
-            title = "YouTube ($videoId)",
-            author = "Pendiente de metadatos (Fase 2)",
-            thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-        )
-        updateState { current ->
-            val result = LibraryDomain.appendTracksToQueue(current.queue, listOf(track))
-            current.copy(queue = result.queue)
+        _statusBanner.value = "Resolviendo audio de YouTube..."
+        viewModelScope.launch {
+            youtubeRepo.resolveAudioStream(videoId)
+                .onSuccess { resolved ->
+                    val track = resolved.updatedTrack ?: Track(
+                        videoId = videoId,
+                        url = "https://www.youtube.com/watch?v=$videoId",
+                        title = "YouTube ($videoId)",
+                        author = "YouTube",
+                        thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                    )
+                    playTrackNow(track)
+                    _statusBanner.value = "Reproduciendo: ${track.title}"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "No se pudo abrir el vídeo: ${err.localizedMessage ?: "error de red"}"
+                }
         }
-        _statusBanner.value = "Añadido a la cola: $videoId"
     }
 
     fun dismissBanner() {
         _statusBanner.value = null
     }
+
+    fun dismissPlaybackError() {
+        _playback.update { it.copy(errorMessage = null) }
+    }
+
+    private fun loadAndPlayTrack(
+        track: Track,
+        startPositionMs: Long,
+        autoPlay: Boolean,
+        forceRefresh: Boolean = false,
+    ) {
+        loadTrackJob?.cancel()
+        if (!forceRefresh) retriedCurrentTrack = false
+
+        loadTrackJob = viewModelScope.launch {
+            _playback.update {
+                it.copy(
+                    isResolvingStream = true,
+                    errorMessage = null,
+                    activeCodecLabel = null,
+                    activeBitrateKbps = null,
+                )
+            }
+
+            when (val source = PlaybackDomain.resolveTrackAudioSource(track)) {
+                is ResolvedAudioSource.Unavailable -> {
+                    _playback.update {
+                        it.copy(isResolvingStream = false, errorMessage = source.reason)
+                    }
+                    return@launch
+                }
+
+                is ResolvedAudioSource.Resolved -> {
+                    when (source.adapter) {
+                        PlaybackAdapterKind.LOCAL_VGM -> {
+                            _playback.update {
+                                it.copy(
+                                    isResolvingStream = false,
+                                    errorMessage = "El sintetizador nativo VGM/VGZ se activará en la Fase 5.",
+                                )
+                            }
+                        }
+
+                        PlaybackAdapterKind.DIRECT_HTTP_STREAM -> {
+                            startMedia3Playback(
+                                track = track,
+                                streamUrl = source.source,
+                                mimeType = null,
+                                codecLabel = "HTTP Direct",
+                                bitrateKbps = 192,
+                                isLive = false,
+                                startPositionMs = startPositionMs,
+                                autoPlay = autoPlay,
+                            )
+                        }
+
+                        PlaybackAdapterKind.YOUTUBE_NEWPIPE -> {
+                            youtubeRepo.resolveAudioStream(source.source, forceRefresh = forceRefresh)
+                                .onSuccess { resolved ->
+                                    val enrichedTrack = resolved.updatedTrack?.let { fresh ->
+                                        track.copy(
+                                            title = fresh.title.ifBlank { track.title },
+                                            author = fresh.author.ifBlank { track.author },
+                                            durationSeconds = fresh.durationSeconds.takeIf { it > 0.0 }
+                                                ?: track.durationSeconds,
+                                            thumbnailUrl = fresh.thumbnailUrl.ifBlank { track.thumbnailUrl },
+                                        )
+                                    } ?: track
+
+                                    // Update queue item with fresh metadata if resolved
+                                    if (enrichedTrack != track) {
+                                        updateState { current ->
+                                            val updatedQueue = current.queue.map {
+                                                if (it.videoId == enrichedTrack.videoId) enrichedTrack else it
+                                            }
+                                            current.copy(queue = updatedQueue)
+                                        }
+                                        refreshArtworkPalette(enrichedTrack.thumbnailUrl)
+                                    }
+
+                                    startMedia3Playback(
+                                        track = enrichedTrack,
+                                        streamUrl = resolved.stream.streamUrl,
+                                        mimeType = resolved.stream.mimeType,
+                                        codecLabel = resolved.stream.codec,
+                                        bitrateKbps = resolved.stream.bitrateKbps,
+                                        isLive = resolved.stream.isLive,
+                                        startPositionMs = if (resolved.stream.isLive) 0L else startPositionMs,
+                                        autoPlay = autoPlay,
+                                    )
+                                }
+                                .onFailure { err ->
+                                    _playback.update {
+                                        it.copy(
+                                            isResolvingStream = false,
+                                            isPlaying = false,
+                                            errorMessage = "No se pudo extraer audio de YouTube: ${err.localizedMessage ?: "revisa tu conexión"}",
+                                        )
+                                    }
+                                }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startMedia3Playback(
+        track: Track,
+        streamUrl: String,
+        mimeType: String?,
+        codecLabel: String,
+        bitrateKbps: Int,
+        isLive: Boolean,
+        startPositionMs: Long,
+        autoPlay: Boolean,
+    ) {
+        val controller = mediaController
+        if (controller == null) {
+            _playback.update {
+                it.copy(
+                    isResolvingStream = false,
+                    errorMessage = "El servicio de audio aún no está conectado.",
+                )
+            }
+            return
+        }
+
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.author)
+            .setArtworkUri(track.thumbnailUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+            .build()
+
+        val mediaItemBuilder = MediaItem.Builder()
+            .setMediaId(track.videoId)
+            .setUri(streamUrl)
+            .setMediaMetadata(metadata)
+
+        if (!mimeType.isNullOrBlank()) {
+            mediaItemBuilder.setMimeType(mimeType)
+        }
+
+        activeTrackIdLoaded = track.videoId
+        controller.volume = 1f
+        controller.setMediaItem(mediaItemBuilder.build(), startPositionMs)
+        controller.setPlaybackSpeed(_state.value.playbackRate.toFloat())
+        controller.prepare()
+        if (autoPlay) controller.play()
+
+        // Record in listening history
+        updateState { current ->
+            current.copy(
+                history = LibraryDomain.recordTrackInHistory(
+                    history = current.history,
+                    track = track,
+                    positionSec = startPositionMs / 1000.0,
+                ),
+            )
+        }
+
+        _playback.update {
+            it.copy(
+                isResolvingStream = false,
+                isLiveStream = isLive,
+                activeCodecLabel = codecLabel,
+                activeBitrateKbps = bitrateKbps,
+                currentPositionMs = startPositionMs,
+                durationMs = (track.durationSeconds * 1000.0).toLong(),
+                errorMessage = null,
+            )
+        }
+    }
+
+    private fun pushCompressorSettingsToService(settings: DynamicCompressorSettings) {
+        val controller = mediaController ?: return
+        val args = Bundle().apply {
+            putString(AuraPlaybackService.EXTRA_DSP_JSON, AuraJson.encodeToString(settings))
+        }
+        controller.sendCustomCommand(
+            SessionCommand(AuraPlaybackService.ACTION_UPDATE_DSP, Bundle.EMPTY),
+            args,
+        )
+    }
+
+    private fun refreshArtworkPalette(thumbnailUrl: String) {
+        viewModelScope.launch {
+            _palette.value = ArtworkPaletteExtractor.extract(
+                context = getApplication(),
+                imageUrl = thumbnailUrl,
+            )
+        }
+    }
+
+    private fun currentTrack(): Track? = _state.value.queue.getOrNull(_state.value.currentIndex)
 
     private fun updateState(transform: (PersistedAppState) -> PersistedAppState) {
         var nextState: PersistedAppState? = null
@@ -102,7 +686,17 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
         }
         val toPersist = nextState ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { store.saveState(toPersist) }
+            try {
+                store.saveState(toPersist)
+            } catch (_: Exception) {
+                // Best-effort atomic persistence
+            }
         }
+    }
+
+    override fun onCleared() {
+        mediaController?.removeListener(playerListener)
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        super.onCleared()
     }
 }
