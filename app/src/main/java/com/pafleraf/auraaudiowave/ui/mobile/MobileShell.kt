@@ -1,6 +1,11 @@
 package com.pafleraf.auraaudiowave.ui.mobile
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -27,10 +33,15 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
@@ -48,6 +59,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,6 +89,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -88,6 +102,7 @@ import coil.compose.AsyncImage
 import com.pafleraf.auraaudiowave.PlaybackUiState
 import com.pafleraf.auraaudiowave.SearchUiState
 import com.pafleraf.auraaudiowave.core.AuraAudioWaveInfo
+import com.pafleraf.auraaudiowave.core.domain.LibraryDomain
 import com.pafleraf.auraaudiowave.core.models.DynamicCompressorPreset
 import com.pafleraf.auraaudiowave.core.models.RepeatMode
 import com.pafleraf.auraaudiowave.core.models.SleepTimerOption
@@ -95,6 +110,7 @@ import com.pafleraf.auraaudiowave.core.models.ThemeMode
 import com.pafleraf.auraaudiowave.core.models.TimeFormatting
 import com.pafleraf.auraaudiowave.core.models.Track
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
+import com.pafleraf.auraaudiowave.ui.components.QrCodeCard
 import com.pafleraf.auraaudiowave.ui.theme.AuraAmbientBackground
 import com.pafleraf.auraaudiowave.ui.theme.AuraPaletteColors
 
@@ -113,6 +129,7 @@ fun MobileShell(
     playback: PlaybackUiState,
     search: SearchUiState,
     palette: AuraPaletteColors,
+    transferServerUrl: String?,
     statusBanner: String?,
     onTogglePlayPause: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -120,6 +137,7 @@ fun MobileShell(
     onSeekTo: (Long) -> Unit,
     onSeekRelative: (Long) -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
+    onReorderQueue: (Int, Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onCycleRepeat: () -> Unit,
     onCycleSpeed: () -> Unit,
@@ -127,6 +145,7 @@ fun MobileShell(
     onSelectCompressor: (DynamicCompressorPreset, Boolean) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onTogglePureOled: (Boolean) -> Unit,
+    onToggleTransferServer: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onPerformSearch: (String?) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
@@ -135,11 +154,34 @@ fun MobileShell(
     onDismissError: () -> Unit,
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var focusMode by rememberSaveable { mutableStateOf(false) }
+    var queueFilter by rememberSaveable { mutableStateOf("") }
     val destinations = MobileDestination.entries
     val currentTrack = state.queue.getOrNull(state.currentIndex)
 
     val animatedPrimary by animateColorAsState(targetValue = palette.primary, label = "auraPrimary")
     val animatedSecondary by animateColorAsState(targetValue = palette.secondary, label = "auraSecondary")
+
+    // Keep screen gently awake only while Focus Mode is active
+    val view = LocalView.current
+    DisposableEffect(focusMode) {
+        if (focusMode) view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+
+    if (focusMode && currentTrack != null) {
+        MobileFocusModeScreen(
+            track = currentTrack,
+            playback = playback,
+            accentPrimary = animatedPrimary,
+            accentSecondary = animatedSecondary,
+            onTogglePlayPause = onTogglePlayPause,
+            onSkipPrevious = onSkipPrevious,
+            onSkipNext = onSkipNext,
+            onExitFocus = { focusMode = false },
+        )
+        return
+    }
 
     NavigationSuiteScaffold(
         containerColor = Color.Transparent,
@@ -157,362 +199,449 @@ fun MobileShell(
         AuraAmbientBackground(
             accentPrimary = animatedPrimary,
             accentSecondary = animatedSecondary,
+            animatePulse = playback.isPlaying,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
                 ) {
-                    Column {
-                        Text(
-                            text = AuraAudioWaveInfo.APP_NAME,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        val streamSubtitle = buildString {
-                            append("Solo audio")
-                            if (playback.activeCodecLabel != null) {
-                                append(" · ${playback.activeCodecLabel}")
-                                playback.activeBitrateKbps?.let { append(" ${it}k") }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = AuraAudioWaveInfo.APP_NAME,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            val streamSubtitle = buildString {
+                                append("Solo audio")
+                                if (playback.activeCodecLabel != null) {
+                                    append(" · ${playback.activeCodecLabel}")
+                                    playback.activeBitrateKbps?.let { append(" ${it}k") }
+                                }
+                            }
+                            Text(
+                                text = streamSubtitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (selectedTab == 0 && currentTrack != null) {
+                                IconButton(onClick = { focusMode = true }) {
+                                    Icon(Icons.Rounded.Fullscreen, contentDescription = "Modo enfoque")
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (state.compressorSettings.enabled) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                            ) {
+                                Text(
+                                    text = if (state.compressorSettings.enabled) {
+                                        "DSP · ${state.compressorSettings.preset.label}"
+                                    } else {
+                                        "DSP Off"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (state.compressorSettings.enabled) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
                             }
                         }
-                        Text(
-                            text = streamSubtitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (state.compressorSettings.enabled) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                    ) {
-                        Text(
-                            text = if (state.compressorSettings.enabled) {
-                                "DSP · ${state.compressorSettings.preset.label}"
-                            } else {
-                                "DSP Off"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (state.compressorSettings.enabled) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+
+                    if (statusBanner != null) {
+                        Spacer(Modifier.height(8.dp))
+                        AssistChip(onClick = onDismissBanner, label = { Text(statusBanner) })
                     }
-                }
 
-                if (statusBanner != null) {
-                    Spacer(Modifier.height(8.dp))
-                    AssistChip(onClick = onDismissBanner, label = { Text(statusBanner) })
-                }
-
-                if (playback.errorMessage != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onDismissError),
-                    ) {
-                        Text(
-                            text = playback.errorMessage,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                    if (playback.errorMessage != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onDismissError),
+                        ) {
+                            Text(
+                                text = playback.errorMessage,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
                     }
-                }
 
-                Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(14.dp))
 
-                when (destinations[selectedTab]) {
-                    MobileDestination.NOW_PLAYING -> {
-                        if (currentTrack != null) {
-                            val durMs = playback.durationMs.coerceAtLeast(1L)
-                            val progress = (playback.currentPositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                    val bottomListPadding = if (selectedTab != 0 && currentTrack != null) 96.dp else 24.dp
 
-                            Card(
+                    when (destinations[selectedTab]) {
+                        MobileDestination.NOW_PLAYING -> {
+                            if (currentTrack != null) {
+                                val durMs = playback.durationMs.coerceAtLeast(1L)
+                                val progress = (playback.currentPositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = MaterialTheme.shapes.extraLarge,
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                                    ),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(22.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            AsyncImage(
+                                                model = currentTrack.thumbnailUrl,
+                                                contentDescription = currentTrack.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(220.dp)
+                                                    .clip(RoundedCornerShape(32.dp)),
+                                            )
+                                            if (playback.isResolvingStream || playback.isBuffering) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = Color.Black.copy(alpha = 0.62f),
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier
+                                                            .padding(14.dp)
+                                                            .size(28.dp),
+                                                        strokeWidth = 3.dp,
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(Modifier.height(18.dp))
+                                        Text(
+                                            text = currentTrack.title,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = currentTrack.author,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.height(16.dp))
+
+                                        LinearWavyProgressIndicator(
+                                            progress = { if (playback.isLiveStream) 1f else progress },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        if (!playback.isLiveStream) {
+                                            var isDragging by remember(currentTrack.videoId) { mutableStateOf(false) }
+                                            val sliderState = remember(currentTrack.videoId) { SliderState(value = progress) }
+                                            LaunchedEffect(progress, isDragging) {
+                                                if (!isDragging) sliderState.value = progress
+                                            }
+                                            Slider(
+                                                state = sliderState,
+                                                onValueChange = { nextVal ->
+                                                    isDragging = true
+                                                    sliderState.value = nextVal
+                                                },
+                                                onValueChangeFinished = {
+                                                    onSeekTo((sliderState.value * durMs).toLong())
+                                                    isDragging = false
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = if (playback.isLiveStream) {
+                                                    "EN DIRECTO"
+                                                } else {
+                                                    TimeFormatting.formatDuration(playback.currentPositionMs / 1000.0)
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (playback.isLiveStream) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                            )
+                                            Text(
+                                                text = if (playback.isLiveStream) {
+                                                    "Audio HLS"
+                                                } else {
+                                                    TimeFormatting.formatDuration(durMs / 1000.0)
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+
+                                        Spacer(Modifier.height(14.dp))
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            IconButton(onClick = { onSeekRelative(-10_000L) }) {
+                                                Icon(Icons.Rounded.Replay10, contentDescription = "-10s")
+                                            }
+                                            FilledTonalIconButton(
+                                                onClick = onSkipPrevious,
+                                                modifier = Modifier.size(48.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Anterior")
+                                            }
+                                            FilledIconButton(
+                                                onClick = onTogglePlayPause,
+                                                shape = RoundedCornerShape(if (playback.isPlaying) 22.dp else 36.dp),
+                                                colors = IconButtonDefaults.filledIconButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.primary,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                                ),
+                                                modifier = Modifier.size(72.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (playback.isPlaying) {
+                                                        Icons.Rounded.Pause
+                                                    } else {
+                                                        Icons.Rounded.PlayArrow
+                                                    },
+                                                    contentDescription = if (playback.isPlaying) "Pausar" else "Reproducir",
+                                                    modifier = Modifier.size(36.dp),
+                                                )
+                                            }
+                                            FilledTonalIconButton(
+                                                onClick = onSkipNext,
+                                                modifier = Modifier.size(48.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.SkipNext, contentDescription = "Siguiente")
+                                            }
+                                            IconButton(onClick = { onSeekRelative(10_000L) }) {
+                                                Icon(Icons.Rounded.Forward10, contentDescription = "+10s")
+                                            }
+                                        }
+
+                                        Spacer(Modifier.height(12.dp))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            AssistChip(
+                                                onClick = onCycleRepeat,
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = if (state.repeatMode == RepeatMode.ONE) {
+                                                            Icons.Rounded.RepeatOne
+                                                        } else {
+                                                            Icons.Rounded.Repeat
+                                                        },
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                },
+                                                label = {
+                                                    Text(
+                                                        when (state.repeatMode) {
+                                                            RepeatMode.OFF -> "Off"
+                                                            RepeatMode.ALL -> "Todo"
+                                                            RepeatMode.ONE -> "1"
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                            AssistChip(
+                                                onClick = onCycleSpeed,
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Rounded.Speed,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                },
+                                                label = { Text("${state.playbackRate}x") },
+                                            )
+                                            AssistChip(
+                                                onClick = onCycleSleepTimer,
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Rounded.Bedtime,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                },
+                                                label = {
+                                                    val timerText = when {
+                                                        playback.sleepTimerRemainingSec != null ->
+                                                            TimeFormatting.formatDuration(playback.sleepTimerRemainingSec.toDouble())
+                                                        playback.sleepTimer == SleepTimerOption.EndOfTrack -> "Fin pista"
+                                                        else -> "Sleep"
+                                                    }
+                                                    Text(timerText)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        MobileDestination.SEARCH -> {
+                            OutlinedTextField(
+                                value = search.query,
+                                onValueChange = onSearchQueryChange,
+                                placeholder = { Text("Buscar en YouTube o pegar enlace...") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(24.dp),
+                                trailingIcon = {
+                                    IconButton(onClick = { onPerformSearch(null) }) {
+                                        Icon(Icons.Rounded.Search, contentDescription = "Buscar")
+                                    }
+                                },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { onPerformSearch(null) }),
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = MaterialTheme.shapes.extraLarge,
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-                                ),
-                            ) {
-                                Column(
+                            )
+                            Spacer(Modifier.height(10.dp))
+
+                            if (search.isSearching) {
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(22.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                        .padding(32.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        AsyncImage(
-                                            model = currentTrack.thumbnailUrl,
-                                            contentDescription = currentTrack.title,
-                                            contentScale = ContentScale.Crop,
+                                    CircularProgressIndicator()
+                                }
+                            } else if (search.errorMessage != null) {
+                                Text(
+                                    text = search.errorMessage,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            } else {
+                                LazyColumn(
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    contentPadding = PaddingValues(bottom = bottomListPadding),
+                                ) {
+                                    items(search.results, key = { it.videoId }) { track ->
+                                        Card(
                                             modifier = Modifier
-                                                .size(220.dp)
-                                                .clip(RoundedCornerShape(32.dp)),
-                                        )
-                                        if (playback.isResolvingStream || playback.isBuffering) {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = Color.Black.copy(alpha = 0.62f),
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    onPlayTrackNow(track)
+                                                    selectedTab = 0
+                                                },
+                                            shape = MaterialTheme.shapes.large,
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                            ),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                CircularProgressIndicator(
+                                                AsyncImage(
+                                                    model = track.thumbnailUrl,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
                                                     modifier = Modifier
-                                                        .padding(14.dp)
-                                                        .size(28.dp),
-                                                    strokeWidth = 3.dp,
+                                                        .size(58.dp)
+                                                        .clip(RoundedCornerShape(14.dp)),
                                                 )
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = track.title,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        fontWeight = FontWeight.Medium,
+                                                    )
+                                                    Text(
+                                                        text = "${track.author} · ${TimeFormatting.formatDuration(track.durationSeconds)}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                IconButton(onClick = { onEnqueueTrack(track) }) {
+                                                    Icon(Icons.Rounded.Add, contentDescription = "Añadir a la cola")
+                                                }
                                             }
                                         }
                                     }
-
-                                    Spacer(Modifier.height(18.dp))
-                                    Text(
-                                        text = currentTrack.title,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = currentTrack.author,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Spacer(Modifier.height(16.dp))
-
-                                    // Material 3 Expressive Wavy Audio Progress Indicator
-                                    LinearWavyProgressIndicator(
-                                        progress = { if (playback.isLiveStream) 1f else progress },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    if (!playback.isLiveStream) {
-                                        var isDragging by remember(currentTrack.videoId) { mutableStateOf(false) }
-                                        val sliderState = remember(currentTrack.videoId) { SliderState(value = progress) }
-                                        LaunchedEffect(progress, isDragging) {
-                                            if (!isDragging) sliderState.value = progress
-                                        }
-                                        Slider(
-                                            state = sliderState,
-                                            onValueChange = { nextVal ->
-                                                isDragging = true
-                                                sliderState.value = nextVal
-                                            },
-                                            onValueChangeFinished = {
-                                                onSeekTo((sliderState.value * durMs).toLong())
-                                                isDragging = false
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = if (playback.isLiveStream) {
-                                                "EN DIRECTO"
-                                            } else {
-                                                TimeFormatting.formatDuration(playback.currentPositionMs / 1000.0)
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (playback.isLiveStream) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                        )
-                                        Text(
-                                            text = if (playback.isLiveStream) {
-                                                "Audio HLS"
-                                            } else {
-                                                TimeFormatting.formatDuration(durMs / 1000.0)
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-
-                                    Spacer(Modifier.height(14.dp))
-
-                                    // Expressive Hero Transport Controls
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        IconButton(onClick = { onSeekRelative(-10_000L) }) {
-                                            Icon(Icons.Rounded.Replay10, contentDescription = "-10s")
-                                        }
-                                        FilledTonalIconButton(
-                                            onClick = onSkipPrevious,
-                                            modifier = Modifier.size(48.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Anterior")
-                                        }
-                                        FilledIconButton(
-                                            onClick = onTogglePlayPause,
-                                            shape = RoundedCornerShape(if (playback.isPlaying) 22.dp else 36.dp),
-                                            colors = IconButtonDefaults.filledIconButtonColors(
-                                                containerColor = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                            ),
-                                            modifier = Modifier.size(72.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = if (playback.isPlaying) {
-                                                    Icons.Rounded.Pause
-                                                } else {
-                                                    Icons.Rounded.PlayArrow
-                                                },
-                                                contentDescription = if (playback.isPlaying) "Pausar" else "Reproducir",
-                                                modifier = Modifier.size(36.dp),
-                                            )
-                                        }
-                                        FilledTonalIconButton(
-                                            onClick = onSkipNext,
-                                            modifier = Modifier.size(48.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.SkipNext, contentDescription = "Siguiente")
-                                        }
-                                        IconButton(onClick = { onSeekRelative(10_000L) }) {
-                                            Icon(Icons.Rounded.Forward10, contentDescription = "+10s")
-                                        }
-                                    }
-
-                                    Spacer(Modifier.height(12.dp))
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        AssistChip(
-                                            onClick = onCycleRepeat,
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (state.repeatMode == RepeatMode.ONE) {
-                                                        Icons.Rounded.RepeatOne
-                                                    } else {
-                                                        Icons.Rounded.Repeat
-                                                    },
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    when (state.repeatMode) {
-                                                        RepeatMode.OFF -> "Off"
-                                                        RepeatMode.ALL -> "Todo"
-                                                        RepeatMode.ONE -> "1"
-                                                    },
-                                                )
-                                            },
-                                        )
-                                        AssistChip(
-                                            onClick = onCycleSpeed,
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Rounded.Speed,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            },
-                                            label = { Text("${state.playbackRate}x") },
-                                        )
-                                        AssistChip(
-                                            onClick = onCycleSleepTimer,
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Rounded.Bedtime,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            },
-                                            label = {
-                                                val timerText = when {
-                                                    playback.sleepTimerRemainingSec != null ->
-                                                        TimeFormatting.formatDuration(playback.sleepTimerRemainingSec.toDouble())
-                                                    playback.sleepTimer == SleepTimerOption.EndOfTrack -> "Fin pista"
-                                                    else -> "Sleep"
-                                                }
-                                                Text(timerText)
-                                            },
-                                        )
-                                    }
                                 }
                             }
                         }
-                    }
 
-                    MobileDestination.SEARCH -> {
-                        OutlinedTextField(
-                            value = search.query,
-                            onValueChange = onSearchQueryChange,
-                            placeholder = { Text("Buscar en YouTube o pegar enlace...") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(24.dp),
-                            trailingIcon = {
-                                IconButton(onClick = { onPerformSearch(null) }) {
-                                    Icon(Icons.Rounded.Search, contentDescription = "Buscar")
-                                }
-                            },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onPerformSearch(null) }),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(10.dp))
-
-                        if (search.isSearching) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(32.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator()
+                        MobileDestination.QUEUE -> {
+                            val filteredQueue = remember(state.queue, queueFilter) {
+                                LibraryDomain.filterQueueTracks(state.queue, queueFilter)
                             }
-                        } else if (search.errorMessage != null) {
-                            Text(
-                                text = search.errorMessage,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyMedium,
+                            OutlinedTextField(
+                                value = queueFilter,
+                                onValueChange = { queueFilter = it },
+                                placeholder = { Text("Filtrar cola (${state.queue.size} pistas)...") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(24.dp),
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                        } else {
+                            Spacer(Modifier.height(10.dp))
                             LazyColumn(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(bottom = 24.dp),
+                                contentPadding = PaddingValues(bottom = bottomListPadding),
                             ) {
-                                items(search.results, key = { it.videoId }) { track ->
+                                items(filteredQueue, key = { it.id }) { item ->
+                                    val idx = item.realIdx
+                                    val track = item.track
+                                    val isActive = idx == state.currentIndex
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                onPlayTrackNow(track)
+                                                onSelectQueueIndex(idx)
                                                 selectedTab = 0
                                             },
                                         shape = MaterialTheme.shapes.large,
                                         colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                            containerColor = if (isActive) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
+                                            },
                                         ),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(12.dp),
+                                            modifier = Modifier.padding(10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             AsyncImage(
@@ -520,16 +649,16 @@ fun MobileShell(
                                                 contentDescription = null,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
-                                                    .size(58.dp)
+                                                    .size(52.dp)
                                                     .clip(RoundedCornerShape(14.dp)),
                                             )
-                                            Spacer(Modifier.width(12.dp))
+                                            Spacer(Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = track.title,
-                                                    maxLines = 2,
+                                                    maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
-                                                    fontWeight = FontWeight.Medium,
+                                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                                                 )
                                                 Text(
                                                     text = "${track.author} · ${TimeFormatting.formatDuration(track.durationSeconds)}",
@@ -537,247 +666,473 @@ fun MobileShell(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
-                                            IconButton(onClick = { onEnqueueTrack(track) }) {
-                                                Icon(Icons.Rounded.Add, contentDescription = "Añadir a la cola")
+                                            if (queueFilter.isBlank()) {
+                                                IconButton(
+                                                    onClick = { onReorderQueue(idx, idx - 1) },
+                                                    enabled = idx > 0,
+                                                    modifier = Modifier.size(34.dp),
+                                                ) {
+                                                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Subir")
+                                                }
+                                                IconButton(
+                                                    onClick = { onReorderQueue(idx, idx + 1) },
+                                                    enabled = idx < state.queue.lastIndex,
+                                                    modifier = Modifier.size(34.dp),
+                                                ) {
+                                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Bajar")
+                                                }
+                                            }
+                                            if (state.queue.size > 1) {
+                                                IconButton(
+                                                    onClick = { onRemoveFromQueue(idx) },
+                                                    modifier = Modifier.size(34.dp),
+                                                ) {
+                                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar")
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    MobileDestination.QUEUE -> {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp),
-                        ) {
-                            itemsIndexed(state.queue, key = { idx, t -> "$idx-${t.videoId}" }) { idx, track ->
-                                val isActive = idx == state.currentIndex
-                                Card(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onSelectQueueIndex(idx)
-                                            selectedTab = 0
-                                        },
-                                    shape = MaterialTheme.shapes.large,
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (isActive) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
-                                        },
-                                    ),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                        MobileDestination.CHANNELS -> {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(bottom = bottomListPadding),
+                            ) {
+                                itemsIndexed(state.subscriptions, key = { _, ch -> ch.channelId }) { _, channel ->
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = MaterialTheme.shapes.large,
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                                        ),
                                     ) {
-                                        AsyncImage(
-                                            model = track.thumbnailUrl,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(56.dp)
-                                                .clip(RoundedCornerShape(14.dp)),
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = track.title,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                            )
-                                            Text(
-                                                text = "${track.author} · ${TimeFormatting.formatDuration(track.durationSeconds)}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        if (state.queue.size > 1) {
-                                            IconButton(onClick = { onRemoveFromQueue(idx) }) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    MobileDestination.CHANNELS -> {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp),
-                        ) {
-                            itemsIndexed(state.subscriptions, key = { _, ch -> ch.channelId }) { _, channel ->
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.large,
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
-                                    ),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.LibraryMusic,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                        Spacer(Modifier.width(14.dp))
-                                        Column {
-                                            Text(channel.name, fontWeight = FontWeight.SemiBold)
-                                            Text(
-                                                text = "${channel.handle} · ${channel.episodes.size} episodios",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    MobileDestination.SETTINGS -> {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp),
-                        ) {
-                            item {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.large,
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-                                    ),
-                                ) {
-                                    Column(modifier = Modifier.padding(18.dp)) {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.padding(16.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.LibraryMusic,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Spacer(Modifier.width(14.dp))
+                                            Column {
+                                                Text(channel.name, fontWeight = FontWeight.SemiBold)
                                                 Text(
-                                                    "Normalizador DSP en tiempo real",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                Text(
-                                                    text = state.compressorSettings.preset.description,
+                                                    text = "${channel.handle} · ${channel.episodes.size} episodios",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
-                                            Switch(
-                                                checked = state.compressorSettings.enabled,
-                                                onCheckedChange = { enabled ->
-                                                    onSelectCompressor(state.compressorSettings.preset, enabled)
-                                                },
-                                            )
                                         }
-                                        Spacer(Modifier.height(14.dp))
-                                        val presets = DynamicCompressorPreset.entries
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                                        ) {
-                                            presets.forEachIndexed { idx, preset ->
-                                                val checked = state.compressorSettings.preset == preset
-                                                ToggleButton(
-                                                    checked = checked,
-                                                    onCheckedChange = { onSelectCompressor(preset, true) },
-                                                    shapes = when (idx) {
-                                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                                        presets.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                                                    },
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .semantics { role = Role.RadioButton },
-                                                ) {
+                                    }
+                                }
+                            }
+                        }
+
+                        MobileDestination.SETTINGS -> {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                contentPadding = PaddingValues(bottom = bottomListPadding),
+                            ) {
+                                item {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = MaterialTheme.shapes.large,
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                                        ),
+                                    ) {
+                                        Column(modifier = Modifier.padding(18.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = preset.label,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
+                                                        "Normalizador DSP en tiempo real",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                    Text(
+                                                        text = state.compressorSettings.preset.description,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
                                                 }
+                                                Switch(
+                                                    checked = state.compressorSettings.enabled,
+                                                    onCheckedChange = { enabled ->
+                                                        onSelectCompressor(state.compressorSettings.preset, enabled)
+                                                    },
+                                                )
+                                            }
+                                            Spacer(Modifier.height(14.dp))
+                                            val presets = DynamicCompressorPreset.entries
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                                            ) {
+                                                presets.forEachIndexed { idx, preset ->
+                                                    val checked = state.compressorSettings.preset == preset
+                                                    ToggleButton(
+                                                        checked = checked,
+                                                        onCheckedChange = { onSelectCompressor(preset, true) },
+                                                        shapes = when (idx) {
+                                                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                                            presets.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                                        },
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .semantics { role = Role.RadioButton },
+                                                    ) {
+                                                        Text(
+                                                            text = preset.label,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
 
-                            item {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.large,
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-                                    ),
-                                ) {
-                                    Column(modifier = Modifier.padding(18.dp)) {
-                                        Text(
-                                            "Apariencia y pantalla OLED",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Spacer(Modifier.height(12.dp))
-                                        val modes = listOf(
-                                            ThemeMode.SYSTEM to "Sistema",
-                                            ThemeMode.DARK to "Oscuro",
-                                            ThemeMode.LIGHT to "Claro",
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                                        ) {
-                                            modes.forEachIndexed { idx, (mode, label) ->
-                                                ToggleButton(
-                                                    checked = state.themeMode == mode,
-                                                    onCheckedChange = { onSelectThemeMode(mode) },
-                                                    shapes = when (idx) {
-                                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                                        modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                                                    },
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .semantics { role = Role.RadioButton },
-                                                ) {
-                                                    Text(label, maxLines = 1)
+                                item {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = MaterialTheme.shapes.large,
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                                        ),
+                                    ) {
+                                        Column(modifier = Modifier.padding(18.dp)) {
+                                            Text(
+                                                "Apariencia y pantalla OLED",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Spacer(Modifier.height(12.dp))
+                                            val modes = listOf(
+                                                ThemeMode.SYSTEM to "Sistema",
+                                                ThemeMode.DARK to "Oscuro",
+                                                ThemeMode.LIGHT to "Claro",
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                                            ) {
+                                                modes.forEachIndexed { idx, (mode, label) ->
+                                                    ToggleButton(
+                                                        checked = state.themeMode == mode,
+                                                        onCheckedChange = { onSelectThemeMode(mode) },
+                                                        shapes = when (idx) {
+                                                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                                            modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                                        },
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .semantics { role = Role.RadioButton },
+                                                    ) {
+                                                        Text(label, maxLines = 1)
+                                                    }
                                                 }
                                             }
-                                        }
-                                        Spacer(Modifier.height(14.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("Negro puro OLED nocturno", fontWeight = FontWeight.Medium)
-                                                Text(
-                                                    "Fondo #000000 en horario nocturno o forzado",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            Spacer(Modifier.height(14.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Negro puro OLED nocturno", fontWeight = FontWeight.Medium)
+                                                    Text(
+                                                        "Fondo #000000 en horario nocturno o forzado",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                Switch(
+                                                    checked = state.nightDimSettings.pureOledBlack,
+                                                    onCheckedChange = onTogglePureOled,
                                                 )
                                             }
-                                            Switch(
-                                                checked = state.nightDimSettings.pureOledBlack,
-                                                onCheckedChange = onTogglePureOled,
-                                            )
+                                        }
+                                    }
+                                }
+
+                                item {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = MaterialTheme.shapes.large,
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                                        ),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(18.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        "Envío rápido Wi-Fi / QR",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                    Text(
+                                                        "Recibe enlaces de YouTube o backups JSON v2 desde tu Mac u otro móvil",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                Icon(Icons.Rounded.QrCode2, contentDescription = null)
+                                            }
+                                            Spacer(Modifier.height(12.dp))
+                                            FilledTonalButton(
+                                                onClick = onToggleTransferServer,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text(
+                                                    if (transferServerUrl != null) {
+                                                        "Detener servidor local"
+                                                    } else {
+                                                        "Activar recepción por Wi-Fi / QR"
+                                                    },
+                                                )
+                                            }
+                                            if (transferServerUrl != null) {
+                                                Spacer(Modifier.height(14.dp))
+                                                QrCodeCard(content = transferServerUrl, size = 160.dp)
+                                                Spacer(Modifier.height(8.dp))
+                                                Text(
+                                                    text = transferServerUrl,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                }
+
+                // Persistent Floating Expressive Mini-Player on secondary tabs
+                AnimatedVisibility(
+                    visible = selectedTab != 0 && currentTrack != null,
+                    enter = slideInVertically { it } + fadeIn(),
+                    exit = slideOutVertically { it } + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    if (currentTrack != null) {
+                        val durMs = playback.durationMs.coerceAtLeast(1L)
+                        val progress = (playback.currentPositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            tonalElevation = 8.dp,
+                            shadowElevation = 10.dp,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedTab = 0 },
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AsyncImage(
+                                        model = currentTrack.thumbnailUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp)),
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = currentTrack.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = currentTrack.author,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    FilledIconButton(
+                                        onClick = onTogglePlayPause,
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (playback.isPlaying) {
+                                                Icons.Rounded.Pause
+                                            } else {
+                                                Icons.Rounded.PlayArrow
+                                            },
+                                            contentDescription = "Reproducir o pausar",
+                                        )
+                                    }
+                                    IconButton(onClick = onSkipNext) {
+                                        Icon(Icons.Rounded.SkipNext, contentDescription = "Siguiente")
+                                    }
+                                }
+                                LinearWavyProgressIndicator(
+                                    progress = { if (playback.isLiveStream) 1f else progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .padding(bottom = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun MobileFocusModeScreen(
+    track: Track,
+    playback: PlaybackUiState,
+    accentPrimary: Color,
+    accentSecondary: Color,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    onExitFocus: () -> Unit,
+) {
+    val durMs = playback.durationMs.coerceAtLeast(1L)
+    val progress = (playback.currentPositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+
+    AuraAmbientBackground(
+        accentPrimary = accentPrimary,
+        accentSecondary = accentSecondary,
+        animatePulse = playback.isPlaying,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 28.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "MODO ENFOQUE",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FilledTonalIconButton(onClick = onExitFocus) {
+                    Icon(Icons.Rounded.FullscreenExit, contentDescription = "Salir del modo enfoque")
+                }
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                AsyncImage(
+                    model = track.thumbnailUrl,
+                    contentDescription = track.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(276.dp)
+                        .clip(RoundedCornerShape(36.dp)),
+                )
+                Spacer(Modifier.height(28.dp))
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = track.author,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                LinearWavyProgressIndicator(
+                    progress = { if (playback.isLiveStream) 1f else progress },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = TimeFormatting.formatDuration(playback.currentPositionMs / 1000.0),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = TimeFormatting.formatDuration(durMs / 1000.0),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(22.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    FilledTonalIconButton(
+                        onClick = onSkipPrevious,
+                        modifier = Modifier.size(56.dp),
+                    ) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Anterior")
+                    }
+                    FilledIconButton(
+                        onClick = onTogglePlayPause,
+                        shape = RoundedCornerShape(if (playback.isPlaying) 24.dp else 40.dp),
+                        modifier = Modifier.size(80.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Reproducir o pausar",
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = onSkipNext,
+                        modifier = Modifier.size(56.dp),
+                    ) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "Siguiente")
                     }
                 }
             }

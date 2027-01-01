@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
             val playback by viewModel.playback.collectAsState()
             val search by viewModel.search.collectAsState()
             val palette by viewModel.palette.collectAsState()
+            val transferServerUrl by viewModel.transferServerUrl.collectAsState()
             val statusBanner by viewModel.statusBanner.collectAsState()
 
             if (isTelevision) {
@@ -56,13 +57,18 @@ class MainActivity : ComponentActivity() {
                     playback = playback,
                     search = search,
                     palette = palette,
+                    transferServerUrl = transferServerUrl,
+                    statusBanner = statusBanner,
                     onTogglePlayPause = viewModel::togglePlayPause,
                     onSkipPrevious = viewModel::skipPrevious,
                     onSkipNext = viewModel::skipNext,
                     onSelectQueueIndex = { idx -> viewModel.selectQueueIndex(idx, autoPlay = true) },
+                    onReorderQueue = viewModel::reorderQueue,
+                    onRemoveFromQueue = viewModel::removeFromQueue,
                     onCycleSpeed = viewModel::cyclePlaybackSpeed,
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
                     onSelectCompressor = viewModel::selectCompressorPreset,
+                    onToggleTransferServer = viewModel::toggleTransferServer,
                     onSearchQueryChange = viewModel::updateSearchQuery,
                     onPerformSearch = viewModel::performSearch,
                     onPlayTrackNow = viewModel::playTrackNow,
@@ -77,6 +83,7 @@ class MainActivity : ComponentActivity() {
                         playback = playback,
                         search = search,
                         palette = palette,
+                        transferServerUrl = transferServerUrl,
                         statusBanner = statusBanner,
                         onTogglePlayPause = viewModel::togglePlayPause,
                         onSkipPrevious = viewModel::skipPrevious,
@@ -84,6 +91,7 @@ class MainActivity : ComponentActivity() {
                         onSeekTo = viewModel::seekTo,
                         onSeekRelative = viewModel::seekRelative,
                         onSelectQueueIndex = { idx -> viewModel.selectQueueIndex(idx, autoPlay = true) },
+                        onReorderQueue = viewModel::reorderQueue,
                         onRemoveFromQueue = viewModel::removeFromQueue,
                         onCycleRepeat = viewModel::cycleRepeatMode,
                         onCycleSpeed = viewModel::cyclePlaybackSpeed,
@@ -91,6 +99,7 @@ class MainActivity : ComponentActivity() {
                         onSelectCompressor = viewModel::selectCompressorPreset,
                         onSelectThemeMode = viewModel::selectThemeMode,
                         onTogglePureOled = viewModel::togglePureOled,
+                        onToggleTransferServer = viewModel::toggleTransferServer,
                         onSearchQueryChange = viewModel::updateSearchQuery,
                         onPerformSearch = viewModel::performSearch,
                         onPlayTrackNow = viewModel::playTrackNow,

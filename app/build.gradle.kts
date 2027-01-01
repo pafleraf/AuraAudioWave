@@ -69,6 +69,7 @@ dependencies {
     implementation(libs.androidx.media3.common)
     implementation(libs.newpipe.extractor)
     implementation(libs.okhttp)
+    implementation(libs.zxing.core)
     implementation(libs.coil.compose)
     implementation(libs.androidx.palette.ktx)
 

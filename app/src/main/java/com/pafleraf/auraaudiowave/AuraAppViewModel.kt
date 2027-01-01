@@ -17,6 +17,8 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.pafleraf.auraaudiowave.audio.AuraPlaybackService
 import com.pafleraf.auraaudiowave.core.AuraJson
+import com.pafleraf.auraaudiowave.core.domain.BackupImportMode
+import com.pafleraf.auraaudiowave.core.domain.LibraryBackupService
 import com.pafleraf.auraaudiowave.core.domain.LibraryDomain
 import com.pafleraf.auraaudiowave.core.domain.PlaybackAdapterKind
 import com.pafleraf.auraaudiowave.core.domain.PlaybackDomain
@@ -34,6 +36,7 @@ import com.pafleraf.auraaudiowave.core.models.Track
 import com.pafleraf.auraaudiowave.core.persistence.LocalPersistenceStore
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
 import com.pafleraf.auraaudiowave.data.youtube.YouTubeAudioRepository
+import com.pafleraf.auraaudiowave.transfer.LocalTransferServer
 import com.pafleraf.auraaudiowave.ui.theme.ArtworkPaletteExtractor
 import com.pafleraf.auraaudiowave.ui.theme.AuraCyan
 import com.pafleraf.auraaudiowave.ui.theme.AuraPaletteColors
@@ -89,6 +92,20 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _transferServerUrl = MutableStateFlow<String?>(null)
+    val transferServerUrl: StateFlow<String?> = _transferServerUrl.asStateFlow()
+
+    private val transferServer = LocalTransferServer(
+        onYouTubeUrlReceived = { url, playNow ->
+            viewModelScope.launch {
+                enqueueOrPlayUrl(url, playNow = playNow)
+            }
+        },
+        onBackupJsonReceived = { json, mode ->
+            importBackupJson(json, mode)
+        },
+    )
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -453,7 +470,46 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun enqueueSharedText(rawText: String) {
+    fun reorderQueue(fromIndex: Int, toIndex: Int) {
+        updateState { current ->
+            val result = LibraryDomain.reorderQueue(current.queue, current.currentIndex, fromIndex, toIndex)
+            current.copy(queue = result.queue, currentIndex = result.currentIndex)
+        }
+    }
+
+    fun toggleTransferServer() {
+        if (transferServer.isRunning) {
+            transferServer.stop()
+            _transferServerUrl.value = null
+        } else {
+            val url = transferServer.start(viewModelScope)
+            _transferServerUrl.value = url
+            if (url == null) {
+                _statusBanner.value = "No se pudo abrir el servidor local Wi-Fi."
+            }
+        }
+    }
+
+    fun stopTransferServer() {
+        transferServer.stop()
+        _transferServerUrl.value = null
+    }
+
+    fun importBackupJson(rawJson: String, mode: BackupImportMode): Result<String> {
+        return runCatching {
+            val parsed = LibraryBackupService.parseBackupJson(rawJson)
+            val applied = LibraryBackupService.applyBackup(
+                current = _state.value.toLibrarySnapshot(),
+                backup = parsed,
+                mode = mode,
+            )
+            updateState { it.withLibrarySnapshot(applied.snapshot) }
+            _statusBanner.value = applied.summaryMessage
+            applied.summaryMessage
+        }
+    }
+
+    fun enqueueOrPlayUrl(rawText: String, playNow: Boolean) {
         val videoId = YouTubeIDExtractor.extract(rawText)
         if (videoId == null) {
             _statusBanner.value = "No se encontró un enlace válido de YouTube."
@@ -471,13 +527,21 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
                         author = "YouTube",
                         thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
                     )
-                    playTrackNow(track)
-                    _statusBanner.value = "Reproduciendo: ${track.title}"
+                    if (playNow) {
+                        playTrackNow(track)
+                        _statusBanner.value = "Reproduciendo: ${track.title}"
+                    } else {
+                        enqueueTrack(track)
+                    }
                 }
                 .onFailure { err ->
                     _statusBanner.value = "No se pudo abrir el vídeo: ${err.localizedMessage ?: "error de red"}"
                 }
         }
+    }
+
+    fun enqueueSharedText(rawText: String) {
+        enqueueOrPlayUrl(rawText, playNow = true)
     }
 
     fun dismissBanner() {
@@ -695,6 +759,7 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        transferServer.stop()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onCleared()

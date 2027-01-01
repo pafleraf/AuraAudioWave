@@ -1,6 +1,12 @@
 package com.pafleraf.auraaudiowave.ui.theme
 
 import android.os.Build
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -17,6 +23,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -131,8 +138,23 @@ fun AuraAmbientBackground(
     baseColor: Color = MaterialTheme.colorScheme.background,
     accentPrimary: Color = MaterialTheme.colorScheme.primary,
     accentSecondary: Color = MaterialTheme.colorScheme.secondary,
+    animatePulse: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val transition = rememberInfiniteTransition(label = "auraAmbient")
+    val pulse by transition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.18f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "auraPulse",
+    )
+    val radiusScale = if (animatePulse) pulse else 1f
+    val primaryAlpha = if (animatePulse) 0.28f else 0.21f
+    val secondaryAlpha = if (animatePulse) 0.16f else 0.10f
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -140,12 +162,22 @@ fun AuraAmbientBackground(
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        accentPrimary.copy(alpha = 0.22f),
-                        accentSecondary.copy(alpha = 0.10f),
+                        accentPrimary.copy(alpha = primaryAlpha),
+                        accentSecondary.copy(alpha = secondaryAlpha),
                         Color.Transparent,
                     ),
                     center = Offset(340f, 240f),
-                    radius = 960f,
+                    radius = 960f * radiusScale,
+                ),
+            )
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        accentSecondary.copy(alpha = secondaryAlpha * 0.8f),
+                        Color.Transparent,
+                    ),
+                    center = Offset(980f, 920f),
+                    radius = 840f * radiusScale,
                 ),
             ),
         content = content,

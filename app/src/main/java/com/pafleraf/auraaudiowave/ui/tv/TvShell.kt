@@ -23,9 +23,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
@@ -35,8 +41,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +57,7 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +83,7 @@ import com.pafleraf.auraaudiowave.core.models.DynamicCompressorPreset
 import com.pafleraf.auraaudiowave.core.models.TimeFormatting
 import com.pafleraf.auraaudiowave.core.models.Track
 import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
+import com.pafleraf.auraaudiowave.ui.components.QrCodeCard
 import com.pafleraf.auraaudiowave.ui.theme.AuraAmbientBackground
 import com.pafleraf.auraaudiowave.ui.theme.AuraCyan
 import com.pafleraf.auraaudiowave.ui.theme.AuraObsidian
@@ -80,12 +92,16 @@ import com.pafleraf.auraaudiowave.ui.theme.AuraSurface
 import com.pafleraf.auraaudiowave.ui.theme.AuraTextPrimary
 import com.pafleraf.auraaudiowave.ui.theme.AuraTextSecondary
 import com.pafleraf.auraaudiowave.ui.theme.AuraViolet
+import kotlinx.coroutines.delay
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 private enum class TvDestination(val label: String, val icon: ImageVector) {
     STAGE("En reproducción", Icons.Rounded.GraphicEq),
     SEARCH("Buscar", Icons.Rounded.Search),
     QUEUE("Cola", Icons.AutoMirrored.Rounded.QueueMusic),
     CHANNELS("Canales", Icons.Rounded.Subscriptions),
+    TRANSFER("Enviar (QR)", Icons.Rounded.QrCode2),
     SETTINGS("DSP y Ajustes", Icons.Rounded.Settings),
 }
 
@@ -104,24 +120,36 @@ fun TvShell(
     playback: PlaybackUiState,
     search: SearchUiState,
     palette: AuraPaletteColors,
+    transferServerUrl: String?,
+    statusBanner: String?,
     onTogglePlayPause: () -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
+    onReorderQueue: (Int, Int) -> Unit,
+    onRemoveFromQueue: (Int) -> Unit,
     onCycleSpeed: () -> Unit,
     onCycleSleepTimer: () -> Unit,
     onSelectCompressor: (DynamicCompressorPreset, Boolean) -> Unit,
+    onToggleTransferServer: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onPerformSearch: (String?) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
 ) {
     var selectedSection by rememberSaveable { mutableIntStateOf(0) }
+    var livingRoomMode by rememberSaveable { mutableStateOf(false) }
     val destinations = TvDestination.entries
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val currentTrack = state.queue.getOrNull(state.currentIndex)
 
     val animatedPrimary by animateColorAsState(targetValue = palette.primary, label = "tvAuraPrimary")
     val animatedSecondary by animateColorAsState(targetValue = palette.secondary, label = "tvAuraSecondary")
+
+    val view = LocalView.current
+    DisposableEffect(livingRoomMode) {
+        if (livingRoomMode) view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -135,10 +163,25 @@ fun TvShell(
             onSurfaceVariant = AuraTextSecondary,
         ),
     ) {
+        if (livingRoomMode && currentTrack != null) {
+            TvAmbientFocusStage(
+                track = currentTrack,
+                playback = playback,
+                accentPrimary = animatedPrimary,
+                accentSecondary = animatedSecondary,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipPrevious = onSkipPrevious,
+                onSkipNext = onSkipNext,
+                onExit = { livingRoomMode = false },
+            )
+            return@MaterialTheme
+        }
+
         AuraAmbientBackground(
             baseColor = AuraObsidian,
             accentPrimary = animatedPrimary,
             accentSecondary = animatedSecondary,
+            animatePulse = playback.isPlaying,
         ) {
             ModalNavigationDrawer(
                 drawerState = drawerState,
@@ -166,7 +209,6 @@ fun TvShell(
                     }
                 },
             ) {
-                // 10-foot overscan-safe content container
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -196,8 +238,17 @@ fun TvShell(
                         )
                     }
 
+                    if (statusBanner != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = statusBanner,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF6EE7B7),
+                        )
+                    }
+
                     if (playback.errorMessage != null) {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text(
                             text = playback.errorMessage,
                             style = MaterialTheme.typography.bodyMedium,
@@ -286,7 +337,7 @@ fun TvShell(
                                                     )
                                                 }
                                                 Spacer(Modifier.height(18.dp))
-                                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                                     Button(onClick = onSkipPrevious) {
                                                         Icon(Icons.Rounded.SkipPrevious, contentDescription = null)
                                                         Spacer(Modifier.width(6.dp))
@@ -308,6 +359,11 @@ fun TvShell(
                                                         Icon(Icons.Rounded.SkipNext, contentDescription = null)
                                                         Spacer(Modifier.width(6.dp))
                                                         Text("Siguiente")
+                                                    }
+                                                    Button(onClick = { livingRoomMode = true }) {
+                                                        Icon(Icons.Rounded.Fullscreen, contentDescription = null)
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text("Modo Salón")
                                                     }
                                                     Button(onClick = onCycleSpeed) {
                                                         Text("${state.playbackRate}x")
@@ -471,51 +527,74 @@ fun TvShell(
                         }
 
                         TvDestination.QUEUE -> {
-                            Text("Cola de reproducción", style = MaterialTheme.typography.headlineSmall)
+                            Text("Cola de reproducción (${state.queue.size})", style = MaterialTheme.typography.headlineSmall)
                             Spacer(Modifier.height(16.dp))
                             LazyColumn(
                                 modifier = Modifier.focusRestorer(),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 itemsIndexed(state.queue, key = { idx, t -> "$idx-${t.videoId}" }) { idx, track ->
-                                    Card(
-                                        onClick = {
-                                            onSelectQueueIndex(idx)
-                                            selectedSection = 0
-                                        },
-                                        border = CardDefaults.border(
-                                            focusedBorder = Border(
-                                                border = BorderStroke(2.dp, AuraCyan),
-                                                shape = RoundedCornerShape(16.dp),
-                                            ),
-                                        ),
+                                    Row(
                                         modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
+                                        Card(
+                                            onClick = {
+                                                onSelectQueueIndex(idx)
+                                                selectedSection = 0
+                                            },
+                                            border = CardDefaults.border(
+                                                focusedBorder = Border(
+                                                    border = BorderStroke(2.dp, AuraCyan),
+                                                    shape = RoundedCornerShape(16.dp),
+                                                ),
+                                            ),
+                                            modifier = Modifier.weight(1f),
                                         ) {
-                                            AsyncImage(
-                                                model = track.thumbnailUrl,
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(64.dp)
-                                                    .clip(RoundedCornerShape(12.dp)),
-                                            )
-                                            Spacer(Modifier.width(16.dp))
-                                            Column {
-                                                Text(
-                                                    text = track.title,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
+                                            Row(
+                                                modifier = Modifier.padding(14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                AsyncImage(
+                                                    model = track.thumbnailUrl,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(56.dp)
+                                                        .clip(RoundedCornerShape(12.dp)),
                                                 )
-                                                Text(
-                                                    text = "${track.author} · ${TimeFormatting.formatDuration(track.durationSeconds)}",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = AuraTextSecondary,
-                                                )
+                                                Spacer(Modifier.width(14.dp))
+                                                Column {
+                                                    Text(
+                                                        text = track.title,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = "${track.author} · ${TimeFormatting.formatDuration(track.durationSeconds)}",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = AuraTextSecondary,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Button(
+                                            onClick = { onReorderQueue(idx, idx - 1) },
+                                            enabled = idx > 0,
+                                        ) {
+                                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Subir")
+                                        }
+                                        Button(
+                                            onClick = { onReorderQueue(idx, idx + 1) },
+                                            enabled = idx < state.queue.lastIndex,
+                                        ) {
+                                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Bajar")
+                                        }
+                                        if (state.queue.size > 1) {
+                                            Button(onClick = { onRemoveFromQueue(idx) }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar")
                                             }
                                         }
                                     }
@@ -555,6 +634,51 @@ fun TvShell(
                             }
                         }
 
+                        TvDestination.TRANSFER -> {
+                            Text("Enviar desde móvil o Mac (Wi-Fi / QR)", style = MaterialTheme.typography.headlineSmall)
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "Escanea el código QR desde tu móvil o abre la dirección en tu Mac (en la misma Wi-Fi) para enviar enlaces de YouTube o importar un backup auratube-backup-*.json v2.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = AuraTextSecondary,
+                            )
+                            Spacer(Modifier.height(22.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(32.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    Button(onClick = onToggleTransferServer) {
+                                        Icon(Icons.Rounded.QrCode2, contentDescription = null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            if (transferServerUrl != null) {
+                                                "Detener servidor local"
+                                            } else {
+                                                "Activar recepción Wi-Fi"
+                                            },
+                                        )
+                                    }
+                                    if (transferServerUrl != null) {
+                                        Text(
+                                            text = "Abre en tu navegador:",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = AuraTextSecondary,
+                                        )
+                                        Text(
+                                            text = transferServerUrl,
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            color = AuraCyan,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                                if (transferServerUrl != null) {
+                                    QrCodeCard(content = transferServerUrl, size = 210.dp)
+                                }
+                            }
+                        }
+
                         TvDestination.SETTINGS -> {
                             Text("Normalizador DSP en tiempo real", style = MaterialTheme.typography.headlineSmall)
                             Spacer(Modifier.height(10.dp))
@@ -578,6 +702,149 @@ fun TvShell(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvAmbientFocusStage(
+    track: Track,
+    playback: PlaybackUiState,
+    accentPrimary: Color,
+    accentSecondary: Color,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    onExit: () -> Unit,
+) {
+    val durMs = playback.durationMs.coerceAtLeast(1L)
+    val progress = (playback.currentPositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+    val clockFormatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    var currentClock by remember { mutableStateOf(LocalTime.now().format(clockFormatter)) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentClock = LocalTime.now().format(clockFormatter)
+            delay(15_000L)
+        }
+    }
+
+    AuraAmbientBackground(
+        baseColor = Color.Black,
+        accentPrimary = accentPrimary,
+        accentSecondary = accentSecondary,
+        animatePulse = playback.isPlaying,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 64.dp, vertical = 44.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "AURA AUDIOWAVE · MODO SALÓN",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = AuraCyan,
+                )
+                Text(
+                    text = currentClock,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = AuraTextPrimary,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AsyncImage(
+                    model = track.thumbnailUrl,
+                    contentDescription = track.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(296.dp)
+                        .clip(RoundedCornerShape(36.dp)),
+                )
+                Spacer(Modifier.width(48.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.displayMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = track.author,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = AuraTextSecondary,
+                    )
+                    Spacer(Modifier.height(24.dp))
+                    LinearProgressIndicator(
+                        progress = { if (playback.isLiveStream) 1f else progress },
+                        color = AuraCyan,
+                        trackColor = AuraSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(50)),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = TimeFormatting.formatDuration(playback.currentPositionMs / 1000.0),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AuraTextSecondary,
+                        )
+                        Text(
+                            text = TimeFormatting.formatDuration(durMs / 1000.0),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AuraTextSecondary,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Button(onClick = onSkipPrevious) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Anterior")
+                    }
+                    Button(onClick = onTogglePlayPause) {
+                        Icon(
+                            imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (playback.isPlaying) "Pausar" else "Reproducir")
+                    }
+                    Button(onClick = onSkipNext) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Siguiente")
+                    }
+                }
+                Button(onClick = onExit) {
+                    Icon(Icons.Rounded.FullscreenExit, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Salir del Modo Salón")
                 }
             }
         }
