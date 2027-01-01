@@ -9,16 +9,19 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -375,8 +378,9 @@ fun MobileShell(
 
                                 Card(
                                     modifier = Modifier
+                                        .weight(1f)
                                         .fillMaxWidth()
-                                        .verticalScroll(rememberScrollState()),
+                                        .padding(bottom = 6.dp),
                                     shape = MaterialTheme.shapes.extraLarge,
                                     colors = CardDefaults.cardColors(
                                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
@@ -384,137 +388,157 @@ fun MobileShell(
                                 ) {
                                     Column(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 18.dp),
+                                            .fillMaxSize()
+                                            .padding(horizontal = 16.dp, vertical = 18.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            AsyncImage(
-                                                model = currentTrack.thumbnailUrl,
-                                                contentDescription = currentTrack.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(204.dp)
-                                                    .clip(RoundedCornerShape(28.dp)),
-                                            )
-                                            if (playback.isResolvingStream || playback.isBuffering) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(50),
-                                                    color = Color.Black.copy(alpha = 0.62f),
-                                                ) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier
-                                                            .padding(14.dp)
-                                                            .size(28.dp),
-                                                        strokeWidth = 3.dp,
-                                                    )
+                                        // Flexible Hero Artwork Zone: scales up to ~296dp on tall phones, adapts cleanly on compact screens
+                                        BoxWithConstraints(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            val artworkSize = minOf(maxWidth * 0.90f, maxHeight * 0.94f, 296.dp)
+                                                .coerceAtLeast(140.dp)
+                                            Box(contentAlignment = Alignment.Center) {
+                                                AsyncImage(
+                                                    model = currentTrack.thumbnailUrl,
+                                                    contentDescription = currentTrack.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(artworkSize)
+                                                        .clip(RoundedCornerShape(32.dp)),
+                                                )
+                                                if (playback.isResolvingStream || playback.isBuffering) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = Color.Black.copy(alpha = 0.62f),
+                                                    ) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier
+                                                                .padding(14.dp)
+                                                                .size(28.dp),
+                                                            strokeWidth = 3.dp,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
 
-                                        Spacer(Modifier.height(14.dp))
-                                        Text(
-                                            text = currentTrack.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 6.dp),
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = currentTrack.author,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val chips = currentTrack.vgmMetadata?.chips.orEmpty()
-                                        if (chips.isNotEmpty()) {
+                                        // Metadata Zone
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 12.dp, bottom = 10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            Text(
+                                                text = currentTrack.title,
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 4.dp),
+                                            )
                                             Spacer(Modifier.height(4.dp))
                                             Text(
-                                                text = chips.joinToString(" · "),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                text = currentTrack.author,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
-                                        }
-                                        Spacer(Modifier.height(10.dp))
-
-                                        // Single compact interactive wavy scrubber (saves vertical space)
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(30.dp)
-                                                .padding(horizontal = 4.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            LinearWavyProgressIndicator(
-                                                progress = { if (playback.isLiveStream) 1f else progress },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                            if (!playback.isLiveStream) {
-                                                var isDragging by remember(currentTrack.videoId) { mutableStateOf(false) }
-                                                val sliderState = remember(currentTrack.videoId) { SliderState(value = progress) }
-                                                LaunchedEffect(progress, isDragging) {
-                                                    if (!isDragging) sliderState.value = progress
-                                                }
-                                                Slider(
-                                                    state = sliderState,
-                                                    onValueChange = { nextVal ->
-                                                        isDragging = true
-                                                        sliderState.value = nextVal
-                                                    },
-                                                    onValueChangeFinished = {
-                                                        onSeekTo((sliderState.value * durMs).toLong())
-                                                        isDragging = false
-                                                    },
-                                                    colors = SliderDefaults.colors(
-                                                        activeTrackColor = Color.Transparent,
-                                                        inactiveTrackColor = Color.Transparent,
-                                                        thumbColor = MaterialTheme.colorScheme.primary,
-                                                    ),
-                                                    modifier = Modifier.fillMaxWidth(),
+                                            val chips = currentTrack.vgmMetadata?.chips.orEmpty()
+                                            if (chips.isNotEmpty()) {
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(
+                                                    text = chips.joinToString(" · "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                         }
+
+                                        // Interactive Wavy Scrubber Zone
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(30.dp)
+                                                    .padding(horizontal = 4.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                LinearWavyProgressIndicator(
+                                                    progress = { if (playback.isLiveStream) 1f else progress },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                                if (!playback.isLiveStream) {
+                                                    var isDragging by remember(currentTrack.videoId) { mutableStateOf(false) }
+                                                    val sliderState = remember(currentTrack.videoId) { SliderState(value = progress) }
+                                                    LaunchedEffect(progress, isDragging) {
+                                                        if (!isDragging) sliderState.value = progress
+                                                    }
+                                                    Slider(
+                                                        state = sliderState,
+                                                        onValueChange = { nextVal ->
+                                                            isDragging = true
+                                                            sliderState.value = nextVal
+                                                        },
+                                                        onValueChangeFinished = {
+                                                            onSeekTo((sliderState.value * durMs).toLong())
+                                                            isDragging = false
+                                                        },
+                                                        colors = SliderDefaults.colors(
+                                                            activeTrackColor = Color.Transparent,
+                                                            inactiveTrackColor = Color.Transparent,
+                                                            thumbColor = MaterialTheme.colorScheme.primary,
+                                                        ),
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    text = if (playback.isLiveStream) {
+                                                        "EN DIRECTO"
+                                                    } else {
+                                                        TimeFormatting.formatDuration(playback.currentPositionMs / 1000.0)
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (playback.isLiveStream) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                )
+                                                Text(
+                                                    text = if (playback.isLiveStream) {
+                                                        "Audio HLS"
+                                                    } else {
+                                                        TimeFormatting.formatDuration(durMs / 1000.0)
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+
+                                        // Centered Material 3 Expressive Hero Transport Controls
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 6.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Text(
-                                                text = if (playback.isLiveStream) {
-                                                    "EN DIRECTO"
-                                                } else {
-                                                    TimeFormatting.formatDuration(playback.currentPositionMs / 1000.0)
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (playback.isLiveStream) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                            )
-                                            Text(
-                                                text = if (playback.isLiveStream) {
-                                                    "Audio HLS"
-                                                } else {
-                                                    TimeFormatting.formatDuration(durMs / 1000.0)
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-
-                                        Spacer(Modifier.height(14.dp))
-
-                                        // Mathematically centered, prominent Material 3 Expressive transport controls
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
+                                                .padding(vertical = 14.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceEvenly,
                                         ) {
@@ -523,7 +547,7 @@ fun MobileShell(
                                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                                                 ),
-                                                modifier = Modifier.size(44.dp),
+                                                modifier = Modifier.size(46.dp),
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.Replay10,
@@ -533,7 +557,7 @@ fun MobileShell(
                                             }
                                             FilledTonalIconButton(
                                                 onClick = onSkipPrevious,
-                                                modifier = Modifier.size(54.dp),
+                                                modifier = Modifier.size(56.dp),
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.SkipPrevious,
@@ -543,12 +567,12 @@ fun MobileShell(
                                             }
                                             FilledIconButton(
                                                 onClick = onTogglePlayPause,
-                                                shape = RoundedCornerShape(if (playback.isPlaying) 24.dp else 40.dp),
+                                                shape = RoundedCornerShape(if (playback.isPlaying) 24.dp else 42.dp),
                                                 colors = IconButtonDefaults.filledIconButtonColors(
                                                     containerColor = MaterialTheme.colorScheme.primary,
                                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                                 ),
-                                                modifier = Modifier.size(80.dp),
+                                                modifier = Modifier.size(84.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = if (playback.isPlaying) {
@@ -557,12 +581,12 @@ fun MobileShell(
                                                         Icons.Rounded.PlayArrow
                                                     },
                                                     contentDescription = if (playback.isPlaying) "Pausar" else "Reproducir",
-                                                    modifier = Modifier.size(40.dp),
+                                                    modifier = Modifier.size(42.dp),
                                                 )
                                             }
                                             FilledTonalIconButton(
                                                 onClick = onSkipNext,
-                                                modifier = Modifier.size(54.dp),
+                                                modifier = Modifier.size(56.dp),
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.SkipNext,
@@ -575,7 +599,7 @@ fun MobileShell(
                                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                                                 ),
-                                                modifier = Modifier.size(44.dp),
+                                                modifier = Modifier.size(46.dp),
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.Forward10,
@@ -585,7 +609,7 @@ fun MobileShell(
                                             }
                                         }
 
-                                        Spacer(Modifier.height(12.dp))
+                                        // Bottom Utility Chips Zone
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
