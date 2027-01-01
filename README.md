@@ -1,4 +1,4 @@
-# Aura AudioWave
+# AudioWave
 
 Aplicación universal de **solo audio** para **Android (móvil/tablet)** y **Google TV**, inspirada en [AuraTubeMac](https://github.com/pafleraf/AuraTubeMac) y [AuraTube Web](https://github.com/pafleraf/auratube-reproductor-de-audio).
 

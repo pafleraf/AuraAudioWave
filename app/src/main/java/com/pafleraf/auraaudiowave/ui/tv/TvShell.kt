@@ -799,7 +799,7 @@ private fun TvAmbientFocusStage(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "AURA AUDIOWAVE · MODO SALÓN",
+                    text = "AUDIOWAVE · MODO SALÓN",
                     style = MaterialTheme.typography.labelLarge,
                     color = AuraCyan,
                 )

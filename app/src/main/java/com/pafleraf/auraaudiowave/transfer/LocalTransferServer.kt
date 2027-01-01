@@ -111,7 +111,7 @@ class LocalTransferServer(
                             output,
                             200,
                             "text/plain; charset=utf-8",
-                            if (playNow) "Enviado a Aura AudioWave para reproducir." else "Añadido a la cola de Aura AudioWave.",
+                            if (playNow) "Enviado a AudioWave para reproducir." else "Añadido a la cola de AudioWave.",
                         )
                     }
                 }
@@ -218,7 +218,7 @@ class LocalTransferServer(
             <head>
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width,initial-scale=1" />
-              <title>Aura AudioWave · Envío rápido</title>
+              <title>AudioWave · Envío rápido</title>
               <style>
                 body { font-family: system-ui, -apple-system, sans-serif; background: #090A0F; color: #F8FAFC; margin: 0; padding: 24px; }
                 .wrap { max-width: 520px; margin: 0 auto; display: grid; gap: 18px; }
@@ -237,7 +237,7 @@ class LocalTransferServer(
             <body>
               <div class="wrap">
                 <div>
-                  <h1>Aura AudioWave</h1>
+                  <h1>AudioWave</h1>
                   <p>Envía enlaces de YouTube o tu copia de seguridad JSON v2 (Mac/Web) directamente a este dispositivo.</p>
                 </div>
 
