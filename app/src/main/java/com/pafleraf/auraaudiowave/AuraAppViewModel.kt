@@ -56,6 +56,20 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun selectThemeMode(themeMode: com.pafleraf.auraaudiowave.core.models.ThemeMode) {
+        updateState { current ->
+            current.copy(themeMode = themeMode)
+        }
+    }
+
+    fun togglePureOled(enabled: Boolean) {
+        updateState { current ->
+            current.copy(
+                nightDimSettings = current.nightDimSettings.copy(pureOledBlack = enabled),
+            )
+        }
+    }
+
     fun enqueueSharedText(rawText: String) {
         val videoId = YouTubeIDExtractor.extract(rawText)
         if (videoId == null) {

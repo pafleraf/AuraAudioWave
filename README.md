@@ -4,7 +4,7 @@ Aplicación universal de **solo audio** para **Android (móvil/tablet)** y **Goo
 
 ## Características planeadas por fases
 
-- **Fase 1 (actual):** Núcleo multiplataforma `:core` portado desde `AuraTubeCore` (modelos, reglas de cola/listas/historial/canales, extractor de IDs de YouTube, copias de seguridad JSON v2 100 % compatibles con AuraTube Mac/Web, almacenamiento atómico), shell universal Android + Google TV y CI en GitHub Actions.
+- **Fase 1 (completada):** Núcleo multiplataforma `:core` portado desde `AuraTubeCore` (modelos, reglas de cola/listas/historial/canales, extractor de IDs de YouTube, copias de seguridad JSON v2 100 % compatibles con AuraTube Mac/Web, almacenamiento atómico), base UI siguiendo las últimas guías de Google (**Material 3 Expressive 1.5.0** en móvil/tablet con `NavigationSuiteScaffold`, `LinearWavyProgressIndicator`, `MotionScheme.expressive()` y Material You; **Compose for TV 1.1.0** en Google TV con `ModalNavigationDrawer`, `focusRestorer` y márgenes seguros *10-foot*) y CI en GitHub Actions.
 - **Fase 2:** Motor de audio en segundo plano con AndroidX Media3 (`MediaSessionService`), extracción de audio de YouTube sin servidor con **NewPipeExtractor** (incluyendo búsqueda integrada) y compresor dinámico DSP en tiempo real (`DynamicsProcessing`).
 - **Fase 3:** Interfaz adaptativa completa — Material 3 táctil en móvil/tablet y Compose for TV (*10-foot* D-pad + pantalla *En reproducción* ambiental) en Google TV.
 - **Fase 4:** Biblioteca completa, suscripciones a canales, gráfica de escucha de 7 días e importación/exportación de copias de seguridad JSON v2 (incluyendo transferencia rápida por red local/QR en TV).

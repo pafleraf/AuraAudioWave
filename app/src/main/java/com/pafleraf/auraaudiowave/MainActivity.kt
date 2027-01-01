@@ -36,12 +36,18 @@ class MainActivity : ComponentActivity() {
                     onSelectCompressor = viewModel::selectCompressorPreset,
                 )
             } else {
-                AuraAudioWaveTheme {
+                AuraAudioWaveTheme(
+                    themeMode = state.themeMode,
+                    nightDim = state.nightDimSettings,
+                ) {
                     MobileShell(
                         state = state,
                         statusBanner = statusBanner,
                         onSelectQueueIndex = viewModel::selectQueueIndex,
+                        onCycleRepeat = viewModel::cycleRepeatMode,
                         onSelectCompressor = viewModel::selectCompressorPreset,
+                        onSelectThemeMode = viewModel::selectThemeMode,
+                        onTogglePureOled = viewModel::togglePureOled,
                         onDismissBanner = viewModel::dismissBanner,
                     )
                 }
