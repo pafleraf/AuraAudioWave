@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
@@ -68,6 +70,7 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -247,18 +250,25 @@ fun MobileShell(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                        ) {
                             Text(
                                 text = AuraAudioWaveInfo.APP_NAME,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             val streamSubtitle = buildString {
                                 append("Solo audio")
@@ -269,18 +279,27 @@ fun MobileShell(
                             }
                             Text(
                                 text = streamSubtitle,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (selectedTab == 0 && currentTrack != null) {
-                                IconButton(onClick = { focusMode = true }) {
-                                    Icon(Icons.Rounded.Fullscreen, contentDescription = "Modo enfoque")
+                                IconButton(
+                                    onClick = { focusMode = true },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Fullscreen,
+                                        contentDescription = "Modo enfoque",
+                                        modifier = Modifier.size(20.dp),
+                                    )
                                 }
                             }
                             Surface(
@@ -303,7 +322,8 @@ fun MobileShell(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
                             }
                         }
@@ -332,7 +352,7 @@ fun MobileShell(
                         }
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     val bottomListPadding = if (selectedTab != 0 && currentTrack != null) 96.dp else 24.dp
 
@@ -343,7 +363,9 @@ fun MobileShell(
                                 val progress = (playback.currentPositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
 
                                 Card(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState()),
                                     shape = MaterialTheme.shapes.extraLarge,
                                     colors = CardDefaults.cardColors(
                                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
@@ -352,7 +374,7 @@ fun MobileShell(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(22.dp),
+                                            .padding(horizontal = 14.dp, vertical = 18.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -361,8 +383,8 @@ fun MobileShell(
                                                 contentDescription = currentTrack.title,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
-                                                    .size(220.dp)
-                                                    .clip(RoundedCornerShape(32.dp)),
+                                                    .size(204.dp)
+                                                    .clip(RoundedCornerShape(28.dp)),
                                             )
                                             if (playback.isResolvingStream || playback.isBuffering) {
                                                 Surface(
@@ -379,24 +401,27 @@ fun MobileShell(
                                             }
                                         }
 
-                                        Spacer(Modifier.height(18.dp))
+                                        Spacer(Modifier.height(14.dp))
                                         Text(
                                             text = currentTrack.title,
-                                            style = MaterialTheme.typography.titleLarge,
+                                            style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             textAlign = TextAlign.Center,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 6.dp),
                                         )
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = currentTrack.author,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         val chips = currentTrack.vgmMetadata?.chips.orEmpty()
                                         if (chips.isNotEmpty()) {
-                                            Spacer(Modifier.height(6.dp))
+                                            Spacer(Modifier.height(4.dp))
                                             Text(
                                                 text = chips.joinToString(" · "),
                                                 style = MaterialTheme.typography.labelSmall,
@@ -405,33 +430,49 @@ fun MobileShell(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        Spacer(Modifier.height(16.dp))
+                                        Spacer(Modifier.height(10.dp))
 
-                                        LinearWavyProgressIndicator(
-                                            progress = { if (playback.isLiveStream) 1f else progress },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                        if (!playback.isLiveStream) {
-                                            var isDragging by remember(currentTrack.videoId) { mutableStateOf(false) }
-                                            val sliderState = remember(currentTrack.videoId) { SliderState(value = progress) }
-                                            LaunchedEffect(progress, isDragging) {
-                                                if (!isDragging) sliderState.value = progress
-                                            }
-                                            Slider(
-                                                state = sliderState,
-                                                onValueChange = { nextVal ->
-                                                    isDragging = true
-                                                    sliderState.value = nextVal
-                                                },
-                                                onValueChangeFinished = {
-                                                    onSeekTo((sliderState.value * durMs).toLong())
-                                                    isDragging = false
-                                                },
+                                        // Single compact interactive wavy scrubber (saves vertical space)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(30.dp)
+                                                .padding(horizontal = 4.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            LinearWavyProgressIndicator(
+                                                progress = { if (playback.isLiveStream) 1f else progress },
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
+                                            if (!playback.isLiveStream) {
+                                                var isDragging by remember(currentTrack.videoId) { mutableStateOf(false) }
+                                                val sliderState = remember(currentTrack.videoId) { SliderState(value = progress) }
+                                                LaunchedEffect(progress, isDragging) {
+                                                    if (!isDragging) sliderState.value = progress
+                                                }
+                                                Slider(
+                                                    state = sliderState,
+                                                    onValueChange = { nextVal ->
+                                                        isDragging = true
+                                                        sliderState.value = nextVal
+                                                    },
+                                                    onValueChangeFinished = {
+                                                        onSeekTo((sliderState.value * durMs).toLong())
+                                                        isDragging = false
+                                                    },
+                                                    colors = SliderDefaults.colors(
+                                                        activeTrackColor = Color.Transparent,
+                                                        inactiveTrackColor = Color.Transparent,
+                                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                                    ),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
                                         }
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 6.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
                                             Text(
@@ -460,27 +501,43 @@ fun MobileShell(
 
                                         Spacer(Modifier.height(14.dp))
 
+                                        // Mathematically centered, prominent Material 3 Expressive transport controls
                                         Row(
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalArrangement = Arrangement.SpaceEvenly,
                                         ) {
-                                            IconButton(onClick = { onSeekRelative(-10_000L) }) {
-                                                Icon(Icons.Rounded.Replay10, contentDescription = "-10s")
+                                            FilledTonalIconButton(
+                                                onClick = { onSeekRelative(-10_000L) },
+                                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                                ),
+                                                modifier = Modifier.size(44.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Replay10,
+                                                    contentDescription = "-10s",
+                                                    modifier = Modifier.size(22.dp),
+                                                )
                                             }
                                             FilledTonalIconButton(
                                                 onClick = onSkipPrevious,
-                                                modifier = Modifier.size(48.dp),
+                                                modifier = Modifier.size(54.dp),
                                             ) {
-                                                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Anterior")
+                                                Icon(
+                                                    Icons.Rounded.SkipPrevious,
+                                                    contentDescription = "Anterior",
+                                                    modifier = Modifier.size(28.dp),
+                                                )
                                             }
                                             FilledIconButton(
                                                 onClick = onTogglePlayPause,
-                                                shape = RoundedCornerShape(if (playback.isPlaying) 22.dp else 36.dp),
+                                                shape = RoundedCornerShape(if (playback.isPlaying) 24.dp else 40.dp),
                                                 colors = IconButtonDefaults.filledIconButtonColors(
                                                     containerColor = MaterialTheme.colorScheme.primary,
                                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                                 ),
-                                                modifier = Modifier.size(72.dp),
+                                                modifier = Modifier.size(80.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = if (playback.isPlaying) {
@@ -489,23 +546,38 @@ fun MobileShell(
                                                         Icons.Rounded.PlayArrow
                                                     },
                                                     contentDescription = if (playback.isPlaying) "Pausar" else "Reproducir",
-                                                    modifier = Modifier.size(36.dp),
+                                                    modifier = Modifier.size(40.dp),
                                                 )
                                             }
                                             FilledTonalIconButton(
                                                 onClick = onSkipNext,
-                                                modifier = Modifier.size(48.dp),
+                                                modifier = Modifier.size(54.dp),
                                             ) {
-                                                Icon(Icons.Rounded.SkipNext, contentDescription = "Siguiente")
+                                                Icon(
+                                                    Icons.Rounded.SkipNext,
+                                                    contentDescription = "Siguiente",
+                                                    modifier = Modifier.size(28.dp),
+                                                )
                                             }
-                                            IconButton(onClick = { onSeekRelative(10_000L) }) {
-                                                Icon(Icons.Rounded.Forward10, contentDescription = "+10s")
+                                            FilledTonalIconButton(
+                                                onClick = { onSeekRelative(10_000L) },
+                                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                                ),
+                                                modifier = Modifier.size(44.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Forward10,
+                                                    contentDescription = "+10s",
+                                                    modifier = Modifier.size(22.dp),
+                                                )
                                             }
                                         }
 
                                         Spacer(Modifier.height(12.dp))
                                         Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             AssistChip(
