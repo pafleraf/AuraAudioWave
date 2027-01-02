@@ -18,6 +18,7 @@ import com.pafleraf.auraaudiowave.core.models.Track
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -92,9 +93,12 @@ data class PersistedAppState(
 /**
  * Atomic file-based JSON store mirroring AuraTubeMac's LocalPersistenceStore.
  */
-class LocalPersistenceStore(val baseDirectory: File) {
+class LocalPersistenceStore(
+    val baseDirectory: File,
+    val vgmCacheDirectory: File = File(baseDirectory, "VGM"),
+) {
     val stateFile: File = File(baseDirectory, "state.json")
-    val vgmCacheDirectory: File = File(baseDirectory, "VGM")
+    private val writeLock = Any()
 
     fun ensureDirectoriesExist() {
         baseDirectory.mkdirs()
@@ -118,20 +122,37 @@ class LocalPersistenceStore(val baseDirectory: File) {
     }
 
     fun saveState(state: PersistedAppState) {
-        ensureDirectoriesExist()
-        val sanitized = state.copy(
-            history = state.history.take(LibraryDomain.HISTORY_CAP),
-            dailyListeningSeconds = LibraryDomain.pruneDailyListeningRecord(state.dailyListeningSeconds),
-            playbackRate = PlaybackSpeedOptions.sanitized(state.playbackRate),
-        )
-        val tmpFile = File(baseDirectory, "state.json.tmp")
-        tmpFile.writeText(AuraJson.encodeToString(sanitized), Charsets.UTF_8)
-        Files.move(
-            tmpFile.toPath(),
-            stateFile.toPath(),
-            StandardCopyOption.REPLACE_EXISTING,
-            StandardCopyOption.ATOMIC_MOVE,
-        )
+        synchronized(writeLock) {
+            ensureDirectoriesExist()
+            val sanitized = state.copy(
+                history = state.history.take(LibraryDomain.HISTORY_CAP),
+                dailyListeningSeconds = LibraryDomain.pruneDailyListeningRecord(state.dailyListeningSeconds),
+                playbackRate = PlaybackSpeedOptions.sanitized(state.playbackRate),
+            )
+            val encoded = AuraJson.encodeToString(sanitized)
+            val tmpFile = File.createTempFile("state-", ".json.tmp", baseDirectory)
+            try {
+                tmpFile.writeText(encoded, Charsets.UTF_8)
+                try {
+                    Files.move(
+                        tmpFile.toPath(),
+                        stateFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        tmpFile.toPath(),
+                        stateFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+            } finally {
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
+                }
+            }
+        }
     }
 
     fun exportBackup(state: PersistedAppState, destination: File) {

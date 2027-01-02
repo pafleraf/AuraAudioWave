@@ -1,5 +1,6 @@
 package com.pafleraf.auraaudiowave.ui.tv
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -77,6 +78,9 @@ fun TvZopharSection(
     }
 
     val selectedGame = zophar.selectedGame
+    BackHandler(enabled = selectedGame != null) {
+        onCloseGame()
+    }
     if (selectedGame != null) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(

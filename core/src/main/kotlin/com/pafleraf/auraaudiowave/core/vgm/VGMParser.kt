@@ -27,6 +27,9 @@ sealed class VGMParserException(message: String) : Exception(message) {
 
     class GzipDecompressionFailed(name: String) :
         VGMParserException("No se pudo descomprimir el archivo GZIP \"$name\".")
+
+    class FileTooLarge(name: String, maxBytes: Int) :
+        VGMParserException("El archivo \"$name\" supera el límite máximo permitido (${maxBytes / (1024 * 1024)} MB).")
 }
 
 data class ParsedVGMFile(
@@ -44,19 +47,41 @@ data class ParsedVGMFile(
 object VGMParser {
     const val SAMPLE_RATE: Int = 44_100
     const val SAMPLE_RATE_DOUBLE: Double = 44_100.0
+    const val MAX_DECOMPRESSED_BYTES: Int = 16 * 1024 * 1024 // 16 MB safety guard
 
     fun maybeDecompressGzip(data: ByteArray, fileName: String = "file.vgz"): ByteArray {
         if (data.size < 2) return data
         val b0 = data[0].toInt() and 0xff
         val b1 = data[1].toInt() and 0xff
-        if (b0 != 0x1f || b1 != 0x8b) return data
+        if (b0 != 0x1f || b1 != 0x8b) {
+            if (data.size > MAX_DECOMPRESSED_BYTES) {
+                throw VGMParserException.FileTooLarge(fileName, MAX_DECOMPRESSED_BYTES)
+            }
+            return data
+        }
         return gunzip(data, fileName)
     }
 
     fun gunzip(data: ByteArray, fileName: String = "file.vgz"): ByteArray {
         if (data.isEmpty()) return ByteArray(0)
         return try {
-            GZIPInputStream(ByteArrayInputStream(data)).use { it.readBytes() }
+            GZIPInputStream(ByteArrayInputStream(data)).use { gis ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = gis.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_DECOMPRESSED_BYTES) {
+                        throw VGMParserException.FileTooLarge(fileName, MAX_DECOMPRESSED_BYTES)
+                    }
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
+        } catch (e: VGMParserException) {
+            throw e
         } catch (_: Exception) {
             throw VGMParserException.GzipDecompressionFailed(fileName)
         }
@@ -68,6 +93,35 @@ object VGMParser {
         return baos.toByteArray()
     }
 
+    /**
+     * Fast metadata-only parse (validates VGM header, detects sound chips, parses GD3 tags)
+     * without synthesizing PCM audio. Ideal for batch `.zip` archive imports so WAV files
+     * are rendered lazily on demand.
+     */
+    fun parseMetadataOnly(
+        rawData: ByteArray,
+        fileName: String,
+        cachedFileUri: String? = null,
+        coverArtUrl: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Track {
+        val header = parseHeader(rawData, fileName)
+        val durationSec = if (header.totalSamples > 0L) {
+            max(1.0, (header.totalSamples.toDouble() / SAMPLE_RATE_DOUBLE).roundToInt().toDouble())
+        } else {
+            120.0
+        }
+        return buildTrack(
+            header = header,
+            rawSize = rawData.size,
+            fileName = fileName,
+            cachedFileUri = cachedFileUri,
+            coverArtUrl = coverArtUrl,
+            durationSeconds = durationSec,
+            nowMs = nowMs,
+        )
+    }
+
     fun parse(
         rawData: ByteArray,
         fileName: String,
@@ -75,6 +129,50 @@ object VGMParser {
         coverArtUrl: String? = null,
         nowMs: Long = System.currentTimeMillis(),
     ): ParsedVGMFile {
+        val header = parseHeader(rawData, fileName)
+
+        val (samples, synthDuration) = synthesizePcm(
+            bytes = header.bytes,
+            dataOffset = header.dataOffset,
+            totalSamplesHeader = header.totalSamples.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            snClock = header.detected.snClock,
+        )
+
+        val headerDuration = if (header.totalSamples > 0L) {
+            max(1.0, (header.totalSamples.toDouble() / SAMPLE_RATE_DOUBLE).roundToInt().toDouble())
+        } else {
+            synthDuration
+        }
+
+        val track = buildTrack(
+            header = header,
+            rawSize = rawData.size,
+            fileName = fileName,
+            cachedFileUri = cachedFileUri,
+            coverArtUrl = coverArtUrl,
+            durationSeconds = headerDuration,
+            nowMs = nowMs,
+        )
+
+        return ParsedVGMFile(
+            track = track,
+            pcmSamples = samples,
+            sampleRate = SAMPLE_RATE,
+            synthesizedDurationSeconds = synthDuration,
+        )
+    }
+
+    private data class ParsedHeader(
+        val bytes: ByteArray,
+        val vgmVersion: String,
+        val dataOffset: Int,
+        val totalSamples: Long,
+        val loopSamples: Long,
+        val detected: DetectedChips,
+        val gd3: Gd3Tags?,
+    )
+
+    private fun parseHeader(rawData: ByteArray, fileName: String): ParsedHeader {
         val bytes = maybeDecompressGzip(rawData, fileName)
         if (bytes.size < 64) throw VGMParserException.FileTooSmall(fileName)
 
@@ -89,20 +187,45 @@ object VGMParser {
         val vgmVersion = formatBcdVersion(versionBcd)
 
         val gd3RelOffset = readUInt32LE(bytes, 0x14)
-        val gd3AbsOffset = if (gd3RelOffset > 0L) (0x14L + gd3RelOffset).toInt() else 0
+        val gd3AbsOffsetLong = if (gd3RelOffset > 0L) 0x14L + gd3RelOffset else 0L
+        val gd3AbsOffset = if (gd3AbsOffsetLong in 1L until bytes.size.toLong()) gd3AbsOffsetLong.toInt() else 0
 
-        val totalSamples = readUInt32LE(bytes, 0x18).toInt()
-        val loopSamples = readUInt32LE(bytes, 0x20).toInt()
+        val totalSamples = readUInt32LE(bytes, 0x18)
+        val loopSamples = readUInt32LE(bytes, 0x20)
 
         var dataOffset = 0x40
         if (versionBcd >= 0x150L && bytes.size >= 0x38) {
             val relData = readUInt32LE(bytes, 0x34)
-            if (relData > 0L) dataOffset = (0x34L + relData).toInt()
+            val candidateOffset = 0x34L + relData
+            if (relData > 0L && candidateOffset in 0x40L until bytes.size.toLong()) {
+                dataOffset = candidateOffset.toInt()
+            }
         }
 
         val detected = detectChips(bytes, dataOffset)
         val gd3 = parseGd3Tags(bytes, gd3AbsOffset)
 
+        return ParsedHeader(
+            bytes = bytes,
+            vgmVersion = vgmVersion,
+            dataOffset = dataOffset,
+            totalSamples = totalSamples,
+            loopSamples = loopSamples,
+            detected = detected,
+            gd3 = gd3,
+        )
+    }
+
+    private fun buildTrack(
+        header: ParsedHeader,
+        rawSize: Int,
+        fileName: String,
+        cachedFileUri: String?,
+        coverArtUrl: String?,
+        durationSeconds: Double,
+        nowMs: Long,
+    ): Track {
+        val gd3 = header.gd3
         val cleanFileName = fileName
             .replace(Regex("""\.(vgm|vgz)$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""[_-]+"""), " ")
@@ -118,57 +241,37 @@ object VGMParser {
             ?: gd3?.authorJp?.nonEmpty()
             ?: if (gameTitle.isEmpty()) systemName else "$gameTitle ($systemName)"
 
-        val (samples, synthDuration) = synthesizePcm(
-            bytes = bytes,
-            dataOffset = dataOffset,
-            totalSamplesHeader = totalSamples,
-            snClock = detected.snClock,
-        )
-
-        val headerDuration = if (totalSamples > 0) {
-            max(1.0, (totalSamples.toDouble() / SAMPLE_RATE_DOUBLE).roundToInt().toDouble())
-        } else {
-            synthDuration
-        }
-
         val metadata = VgmMetadata(
             gameTitle = gameTitle.nonEmpty(),
             systemName = systemName.nonEmpty(),
-            chips = detected.chips,
+            chips = header.detected.chips,
             releaseDate = gd3?.releaseDate?.nonEmpty(),
-            vgmVersion = vgmVersion,
-            loopSamples = loopSamples.takeIf { it > 0 },
+            vgmVersion = header.vgmVersion,
+            loopSamples = header.loopSamples.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toInt(),
             fileName = fileName,
             notes = gd3?.notes?.nonEmpty(),
         )
 
         val slug = makeSlug(fileName)
-        val videoId = "vgm-$slug-${rawData.size}"
+        val videoId = "vgm-$slug-$rawSize"
         val displayTitle = if (gameTitle.isNotEmpty() && !trackTitle.contains(gameTitle, ignoreCase = true)) {
             "$trackTitle — $gameTitle"
         } else {
             trackTitle
         }
 
-        val track = Track(
+        return Track(
             videoId = videoId,
             url = "vgm://$fileName",
             title = displayTitle,
             author = authorName,
-            durationSeconds = headerDuration,
+            durationSeconds = durationSeconds,
             thumbnailUrl = coverArtUrl.orEmpty(),
             audioStreamUrl = cachedFileUri,
             sourceMode = TrackSourceMode.SYNTH,
             addedAt = nowMs,
             isLocalVgm = true,
             vgmMetadata = metadata,
-        )
-
-        return ParsedVGMFile(
-            track = track,
-            pcmSamples = samples,
-            sampleRate = SAMPLE_RATE,
-            synthesizedDurationSeconds = synthDuration,
         )
     }
 
@@ -312,9 +415,9 @@ object VGMParser {
             return null
         }
 
-        val gd3Length = readUInt32LE(bytes, gd3AbsOffset + 8).toInt()
+        val gd3Length = readUInt32LE(bytes, gd3AbsOffset + 8)
         val start = gd3AbsOffset + 12
-        val end = min(bytes.size, start + gd3Length)
+        val end = min(bytes.size.toLong(), start.toLong() + gd3Length).toInt()
 
         val strings = mutableListOf<String>()
         val sb = StringBuilder()
@@ -517,10 +620,13 @@ object VGMParser {
                         }
 
                         reg in 0x40..0x4e -> {
-                            val chIdx = portOffset + ((reg - 0x40) % 3)
-                            if (chIdx in 0 until 6) {
-                                val tl = v and 0x7f
-                                fmLevel[chIdx] = (1.0 - tl.toDouble() / 140.0).coerceIn(0.15, 0.95)
+                            val chOffset = reg and 0x03
+                            if (chOffset < 3) {
+                                val chIdx = portOffset + chOffset
+                                if (chIdx in 0 until 6) {
+                                    val tl = v and 0x7f
+                                    fmLevel[chIdx] = (1.0 - tl.toDouble() / 140.0).coerceIn(0.15, 0.95)
+                                }
                             }
                         }
                     }
@@ -586,8 +692,16 @@ object VGMParser {
                 cmd == 0x66 -> break
                 cmd == 0x67 -> {
                     if (pos + 5 >= bytes.size) break
-                    val blockSize = readUInt32LE(bytes, pos + 2).toInt()
-                    pos += 6 + max(0, blockSize)
+                    val blockSizeLong = readUInt32LE(bytes, pos + 2)
+                    val nextPos = pos.toLong() + 6L + blockSizeLong
+                    if (nextPos > bytes.size.toLong() || nextPos < pos.toLong()) break
+                    pos = nextPos.toInt()
+                }
+
+                cmd == 0x68 -> {
+                    // PCM RAM write: 0x68 0x66 cc oo oo oo dd dd dd ss ss ss (11 data bytes after 0x68)
+                    if (pos + 11 > bytes.size) break
+                    pos += 11
                 }
 
                 cmd in 0x70..0x7f -> advanceSamples((cmd and 0x0f) + 1)

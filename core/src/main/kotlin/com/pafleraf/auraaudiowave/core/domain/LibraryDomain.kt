@@ -252,6 +252,24 @@ object LibraryDomain {
         return (listOf(entry) + filtered).take(HISTORY_CAP)
     }
 
+    fun updateHistoryPosition(
+        history: List<HistoryItem>,
+        videoId: String,
+        positionSec: Int,
+    ): List<HistoryItem> {
+        val safePos = max(0, positionSec)
+        var changed = false
+        val updated = history.map { item ->
+            if (item.track.videoId == videoId && item.lastPosition != safePos) {
+                changed = true
+                item.copy(lastPosition = safePos)
+            } else {
+                item
+            }
+        }
+        return if (changed) updated else history
+    }
+
     fun reorderHistoryItems(
         history: List<HistoryItem>,
         sourceId: String,
@@ -297,7 +315,7 @@ object LibraryDomain {
         lastConnectionAt: Long,
     ): Boolean {
         if (seenEpisodes[episode.videoId] == true) return false
-        return episode.publishedAt >= lastConnectionAt || seenEpisodes[episode.videoId] != true
+        return episode.publishedAt >= lastConnectionAt
     }
 
     fun countNewEpisodes(

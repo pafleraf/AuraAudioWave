@@ -98,7 +98,6 @@ class YouTubeChannelService(
             val finalName = parsed.channelName?.takeIf { it.isNotBlank() } ?: resolvedName
             val finalAvatar = resolvedAvatar.ifBlank {
                 parsed.episodes.firstOrNull()?.thumbnailUrl.orEmpty()
-                    .ifBlank { "https://i.ytimg.com/vi/AodSJJ-ZvuI/hqdefault.jpg" }
             }
 
             SubscribedChannel(

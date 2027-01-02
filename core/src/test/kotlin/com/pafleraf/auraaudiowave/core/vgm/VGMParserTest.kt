@@ -53,5 +53,9 @@ class VGMParserTest {
         val wavFile = File(tempFolder.root, "rendered.wav")
         VGMParser.writeWavFile(parsed.pcmSamples, wavFile)
         assertTrue(wavFile.exists() && wavFile.length() > 44)
+
+        val metaTrack = VGMParser.parseMetadataOnly(vgzBytes, fileName = "green_hill_zone.vgz")
+        assertEquals(parsed.track.videoId, metaTrack.videoId)
+        assertEquals(parsed.track.vgmMetadata?.chips, metaTrack.vgmMetadata?.chips)
     }
 }

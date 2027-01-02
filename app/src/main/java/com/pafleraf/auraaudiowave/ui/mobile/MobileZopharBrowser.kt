@@ -1,5 +1,6 @@
 package com.pafleraf.auraaudiowave.ui.mobile
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -80,6 +81,9 @@ fun MobileZopharBrowser(
     }
 
     val selectedGame = zophar.selectedGame
+    BackHandler(enabled = selectedGame != null) {
+        onCloseGame()
+    }
     if (selectedGame != null) {
         Row(
             modifier = Modifier.fillMaxWidth(),

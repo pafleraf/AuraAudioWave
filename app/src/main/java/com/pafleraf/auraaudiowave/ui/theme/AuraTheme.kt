@@ -23,8 +23,10 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -45,7 +47,7 @@ val AuraVioletContainer = Color(0xFF3B1F6E)
 val AuraTextPrimary = Color(0xFFF8FAFC)
 val AuraTextSecondary = Color(0xFF94A3B8)
 
-private val AuraDarkFallbackColors = darkColorScheme(
+val AuraDarkFallbackColors = darkColorScheme(
     primary = AuraCyan,
     onPrimary = Color(0xFF04131E),
     primaryContainer = AuraCyanContainer,
@@ -141,17 +143,20 @@ fun AuraAmbientBackground(
     animatePulse: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val transition = rememberInfiniteTransition(label = "auraAmbient")
-    val pulse by transition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.18f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "auraPulse",
-    )
-    val radiusScale = if (animatePulse) pulse else 1f
+    val pulseState: State<Float> = if (animatePulse) {
+        val transition = rememberInfiniteTransition(label = "auraAmbient")
+        transition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 1.18f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 5600, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "auraPulse",
+        )
+    } else {
+        rememberUpdatedState(1f)
+    }
     val primaryAlpha = if (animatePulse) 0.28f else 0.21f
     val secondaryAlpha = if (animatePulse) 0.16f else 0.10f
 
@@ -159,27 +164,30 @@ fun AuraAmbientBackground(
         modifier = modifier
             .fillMaxSize()
             .background(baseColor)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        accentPrimary.copy(alpha = primaryAlpha),
-                        accentSecondary.copy(alpha = secondaryAlpha),
-                        Color.Transparent,
+            .drawBehind {
+                val radiusScale = pulseState.value
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            accentPrimary.copy(alpha = primaryAlpha),
+                            accentSecondary.copy(alpha = secondaryAlpha),
+                            Color.Transparent,
+                        ),
+                        center = Offset(340f, 240f),
+                        radius = 960f * radiusScale,
                     ),
-                    center = Offset(340f, 240f),
-                    radius = 960f * radiusScale,
-                ),
-            )
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        accentSecondary.copy(alpha = secondaryAlpha * 0.8f),
-                        Color.Transparent,
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            accentSecondary.copy(alpha = secondaryAlpha * 0.8f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(980f, 920f),
+                        radius = 840f * radiusScale,
                     ),
-                    center = Offset(980f, 920f),
-                    radius = 840f * radiusScale,
-                ),
-            ),
+                )
+            },
         content = content,
     )
 }

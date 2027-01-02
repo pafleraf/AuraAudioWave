@@ -11,19 +11,25 @@ android {
     defaultConfig {
         applicationId = "com.pafleraf.auraaudiowave"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
         }
+    }
+
+    lint {
+        // drawable-xhdpi/xxhdpi/xxxhdpi only hold Google TV banners (tv_banner)
+        disable += "IconMissingDensityFolder"
     }
 
     compileOptions {

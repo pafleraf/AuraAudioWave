@@ -13,7 +13,9 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.net.URLDecoder
+import java.security.SecureRandom
 
 /**
  * Lightweight on-demand local Wi-Fi HTTP server so users on Google TV (or Android) can scan
@@ -26,6 +28,8 @@ class LocalTransferServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    @Volatile
+    private var sessionToken: String = ""
 
     val isRunning: Boolean
         get() = serverSocket?.isClosed == false
@@ -37,6 +41,7 @@ class LocalTransferServer(
             .getOrNull() ?: return null
 
         serverSocket = socket
+        sessionToken = generateSessionToken()
         val ip = findLocalLanIpv4() ?: "127.0.0.1"
         val url = "http://$ip:${socket.localPort}"
 
@@ -80,7 +85,7 @@ class LocalTransferServer(
             val path = parts[1].substringBefore('?')
 
             val headers = mutableMapOf<String, String>()
-            while (true) {
+            while (headers.size < MAX_HEADERS) {
                 val line = readLineCrlf(input) ?: break
                 if (line.isEmpty()) break
                 val colon = line.indexOf(':')
@@ -90,40 +95,59 @@ class LocalTransferServer(
                 }
             }
 
-            val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+            val rawContentLength = headers["content-length"]?.toLongOrNull() ?: 0L
+            if (rawContentLength < 0L) {
+                writeResponse(output, 400, "text/plain; charset=utf-8", "Content-Length inválido.")
+                return
+            }
+            if (rawContentLength > MAX_BODY_BYTES) {
+                writeResponse(
+                    output,
+                    413,
+                    "text/plain; charset=utf-8",
+                    "Archivo demasiado grande (máximo ${MAX_BODY_BYTES / (1024 * 1024)} MB).",
+                )
+                return
+            }
+            val contentLength = rawContentLength.toInt()
             val bodyBytes = if (contentLength > 0) readExact(input, contentLength) else ByteArray(0)
             val bodyText = bodyBytes.toString(Charsets.UTF_8)
 
             when {
                 method == "GET" && path == "/" -> {
-                    writeResponse(output, 200, "text/html; charset=utf-8", COMPANION_HTML)
+                    val pageHtml = COMPANION_HTML.replace("__AURA_TOKEN__", sessionToken)
+                    writeResponse(output, 200, "text/html; charset=utf-8", pageHtml)
                 }
 
-                method == "POST" && path == "/api/youtube" -> {
-                    val params = parseFormUrlEncoded(bodyText)
-                    val ytUrl = params["url"].orEmpty().trim()
-                    val playNow = params["mode"] != "queue"
-                    if (ytUrl.isBlank()) {
-                        writeResponse(output, 400, "text/plain; charset=utf-8", "Introduce un enlace o ID de YouTube.")
-                    } else {
-                        onYouTubeUrlReceived(ytUrl, playNow)
-                        writeResponse(
-                            output,
-                            200,
-                            "text/plain; charset=utf-8",
-                            if (playNow) "Enviado a AudioWave para reproducir." else "Añadido a la cola de AudioWave.",
-                        )
+                method == "POST" && (path == "/api/youtube" || path == "/api/backup") -> {
+                    if (!isAuthorizedPost(headers)) {
+                        writeResponse(output, 403, "text/plain; charset=utf-8", "Sesión inválida o origen no autorizado. Recarga la página.")
+                        return
                     }
-                }
-
-                method == "POST" && path == "/api/backup" -> {
-                    val modeHeader = headers["x-aura-import-mode"]?.lowercase()
-                    val mode = if (modeHeader == "replace") BackupImportMode.REPLACE else BackupImportMode.MERGE
-                    val result = onBackupJsonReceived(bodyText, mode)
-                    result.onSuccess { msg ->
-                        writeResponse(output, 200, "text/plain; charset=utf-8", msg)
-                    }.onFailure { err ->
-                        writeResponse(output, 400, "text/plain; charset=utf-8", err.message ?: "Backup JSON inválido.")
+                    if (path == "/api/youtube") {
+                        val params = parseFormUrlEncoded(bodyText)
+                        val ytUrl = params["url"].orEmpty().trim()
+                        val playNow = params["mode"] != "queue"
+                        if (ytUrl.isBlank()) {
+                            writeResponse(output, 400, "text/plain; charset=utf-8", "Introduce un enlace o ID de YouTube.")
+                        } else {
+                            onYouTubeUrlReceived(ytUrl, playNow)
+                            writeResponse(
+                                output,
+                                200,
+                                "text/plain; charset=utf-8",
+                                if (playNow) "Enviado a AudioWave para reproducir." else "Añadido a la cola de AudioWave.",
+                            )
+                        }
+                    } else {
+                        val modeHeader = headers["x-aura-import-mode"]?.lowercase()
+                        val mode = if (modeHeader == "replace") BackupImportMode.REPLACE else BackupImportMode.MERGE
+                        val result = onBackupJsonReceived(bodyText, mode)
+                        result.onSuccess { msg ->
+                            writeResponse(output, 200, "text/plain; charset=utf-8", msg)
+                        }.onFailure { err ->
+                            writeResponse(output, 400, "text/plain; charset=utf-8", err.message ?: "Backup JSON inválido.")
+                        }
                     }
                 }
 
@@ -134,10 +158,30 @@ class LocalTransferServer(
         }
     }
 
+    private fun isAuthorizedPost(headers: Map<String, String>): Boolean {
+        val token = headers["x-aura-token"]
+        if (sessionToken.isEmpty() || token != sessionToken) return false
+        val origin = headers["origin"]
+        val host = headers["host"]
+        if (!origin.isNullOrBlank() && !host.isNullOrBlank()) {
+            val originAuthority = runCatching { URI(origin).authority }.getOrNull()
+            if (originAuthority != null && !originAuthority.equals(host, ignoreCase = true)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun generateSessionToken(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
     private fun readLineCrlf(input: BufferedInputStream): String? {
         val baos = ByteArrayOutputStream()
         var prev = -1
-        while (true) {
+        while (baos.size() < MAX_HEADER_LINE_BYTES) {
             val b = input.read()
             if (b == -1) return if (baos.size() == 0) null else baos.toString(Charsets.UTF_8.name())
             if (b == '\n'.code) {
@@ -148,6 +192,7 @@ class LocalTransferServer(
             baos.write(b)
             prev = b
         }
+        return null
     }
 
     private fun readExact(input: BufferedInputStream, count: Int): ByteArray {
@@ -165,9 +210,11 @@ class LocalTransferServer(
         raw.split('&').mapNotNull { pair ->
             val eq = pair.indexOf('=')
             if (eq <= 0) return@mapNotNull null
-            val k = URLDecoder.decode(pair.substring(0, eq), "UTF-8")
-            val v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
-            k to v
+            runCatching {
+                val k = URLDecoder.decode(pair.substring(0, eq), "UTF-8")
+                val v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+                k to v
+            }.getOrNull()
         }.toMap()
 
     private fun writeResponse(output: OutputStream, status: Int, contentType: String, body: String) {
@@ -175,6 +222,8 @@ class LocalTransferServer(
         val statusText = when (status) {
             200 -> "OK"
             400 -> "Bad Request"
+            403 -> "Forbidden"
+            413 -> "Payload Too Large"
             else -> "Not Found"
         }
         val header = buildString {
@@ -211,6 +260,8 @@ class LocalTransferServer(
 
     companion object {
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024 // 5 MB max JSON backup
+        private const val MAX_HEADER_LINE_BYTES = 8 * 1024
+        private const val MAX_HEADERS = 64
 
         private val COMPANION_HTML = """
             <!doctype html>
@@ -264,13 +315,17 @@ class LocalTransferServer(
                 </div>
               </div>
               <script>
+                const AURA_TOKEN = '__AURA_TOKEN__';
                 async function sendYt(mode) {
                   const url = document.getElementById('ytUrl').value.trim();
                   const st = document.getElementById('ytStatus');
                   st.textContent = 'Enviando...';
                   const res = await fetch('/api/youtube', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    headers: {
+                      'Content-Type': 'application/x-www-form-urlencoded',
+                      'X-Aura-Token': AURA_TOKEN
+                    },
                     body: 'url=' + encodeURIComponent(url) + '&mode=' + encodeURIComponent(mode)
                   });
                   st.style.color = res.ok ? '#34D399' : '#FCA5A5';
@@ -286,7 +341,11 @@ class LocalTransferServer(
                   const text = await file.text();
                   const res = await fetch('/api/backup', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'X-Aura-Import-Mode': mode },
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Aura-Import-Mode': mode,
+                      'X-Aura-Token': AURA_TOKEN
+                    },
                     body: text
                   });
                   st.style.color = res.ok ? '#34D399' : '#FCA5A5';

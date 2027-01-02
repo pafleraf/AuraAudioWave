@@ -76,15 +76,16 @@ class LibraryDomainTest {
     }
 
     @Test
-    fun channelUnseenCountAndMarkSeen() {
-        val now = 10_000_000L
+    fun channelUnseenCountAndMarkSeenRespectsLastConnectionAt() {
+        val now = 10_000_000_000L
         val channels = DefaultSeedContent.subscribedChannels(nowMs = now)
+        // Only the 2 episodes published within the last 2 hours should count as new; 2-day-old episodes should not
         val counts = LibraryDomain.countNewEpisodes(
             subscriptions = channels,
             seenEpisodes = emptyMap(),
-            lastConnectionAt = now - 3_600_000L,
+            lastConnectionAt = now - 7_200_000L,
         )
-        assertEquals(4, counts.total)
+        assertEquals(2, counts.total)
 
         val marked = LibraryDomain.markChannelEpisodesSeen(
             subscriptions = channels,
@@ -94,9 +95,18 @@ class LibraryDomainTest {
         val afterMark = LibraryDomain.countNewEpisodes(
             subscriptions = channels,
             seenEpisodes = marked,
-            lastConnectionAt = now - 3_600_000L,
+            lastConnectionAt = now - 7_200_000L,
         )
         assertEquals(0, afterMark.counts[channels.first().channelId])
-        assertFalse(afterMark.total == 0)
+        assertEquals(1, afterMark.total)
+    }
+
+    @Test
+    fun updateHistoryPositionUpdatesMatchingTrackOnly() {
+        val h1 = LibraryDomain.recordTrackInHistory(emptyList(), track("a"), positionSec = 5.0, nowMs = 1_000L)
+        val h2 = LibraryDomain.recordTrackInHistory(h1, track("b"), positionSec = 10.0, nowMs = 2_000L)
+        val updated = LibraryDomain.updateHistoryPosition(h2, "a", 142)
+        assertEquals(142, updated.first { it.track.videoId == "a" }.lastPosition)
+        assertEquals(10, updated.first { it.track.videoId == "b" }.lastPosition)
     }
 }

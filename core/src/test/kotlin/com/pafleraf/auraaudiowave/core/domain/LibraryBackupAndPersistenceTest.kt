@@ -99,4 +99,22 @@ class LibraryBackupAndPersistenceTest {
         assertEquals(120, reloaded.savedPositions["AodSJJ-ZvuI"])
         assertEquals(1, reloaded.queue.size)
     }
+
+    @Test
+    fun localPersistenceStoreHandlesConcurrentSavesSafely() {
+        val store = LocalPersistenceStore(tempFolder.newFolder("aura-concurrent"))
+        val base = PersistedAppState.initialDefault(nowMs = 1_700_000_000_000L)
+        val threads = (1..8).map { worker ->
+            Thread {
+                repeat(15) { step ->
+                    store.saveState(base.copy(savedPositions = mapOf("vid" to (worker * 100 + step))))
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+
+        val finalState = store.loadState()
+        assertTrue(finalState.savedPositions["vid"] != null)
+    }
 }

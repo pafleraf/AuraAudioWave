@@ -1,5 +1,6 @@
 package com.pafleraf.auraaudiowave.ui.mobile
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -214,6 +215,7 @@ fun MobileShell(
     }
 
     if (focusMode && currentTrack != null) {
+        BackHandler(enabled = true) { focusMode = false }
         MobileFocusModeScreen(
             track = currentTrack,
             playback = playback,
@@ -668,6 +670,51 @@ fun MobileShell(
                                                     Text(timerText)
                                                 },
                                             )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Card(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(bottom = 6.dp),
+                                    shape = MaterialTheme.shapes.extraLarge,
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                                    ),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(52.dp),
+                                        )
+                                        Spacer(Modifier.height(14.dp))
+                                        Text(
+                                            text = "Sin pistas en la cola",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = "Busca audio en YouTube, explora Zophar Retro o importa un archivo .vgm/.vgz.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Spacer(Modifier.height(16.dp))
+                                        FilledTonalButton(onClick = { selectedTab = 1 }) {
+                                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Explorar música")
                                         }
                                     }
                                 }

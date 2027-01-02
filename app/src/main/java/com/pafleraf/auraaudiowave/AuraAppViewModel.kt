@@ -2,9 +2,9 @@ package com.pafleraf.auraaudiowave
 
 import android.app.Application
 import android.content.ComponentName
-import android.net.Uri
 import android.os.Bundle
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -13,7 +13,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.pafleraf.auraaudiowave.audio.AuraPlaybackService
 import com.pafleraf.auraaudiowave.core.AuraJson
@@ -49,8 +51,13 @@ import com.pafleraf.auraaudiowave.ui.theme.ArtworkPaletteExtractor
 import com.pafleraf.auraaudiowave.ui.theme.AuraCyan
 import com.pafleraf.auraaudiowave.ui.theme.AuraPaletteColors
 import com.pafleraf.auraaudiowave.ui.theme.AuraViolet
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +65,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.io.File
 
@@ -95,10 +103,18 @@ data class ZopharUiState(
 )
 
 class AuraAppViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = LocalPersistenceStore(File(application.filesDir, "AuraAudioWave"))
+    private val store = LocalPersistenceStore(
+        baseDirectory = File(application.filesDir, "AuraAudioWave"),
+        vgmCacheDirectory = File(application.cacheDir, "AuraAudioWaveVGM"),
+    )
     private val youtubeRepo = YouTubeAudioRepository()
     private val channelService = YouTubeChannelService()
     private val zopharService = ZopharMusicService()
+
+    var pendingImportMode: BackupImportMode = BackupImportMode.MERGE
+
+    private val stateLoaded = CompletableDeferred<Unit>()
+    private val saveChannel = Channel<PersistedAppState>(Channel.CONFLATED)
 
     private val _state = MutableStateFlow(PersistedAppState.initialDefault())
     val state: StateFlow<PersistedAppState> = _state.asStateFlow()
@@ -139,6 +155,9 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     private var mediaController: MediaController? = null
     private var activeTrackIdLoaded: String? = null
     private var loadTrackJob: Job? = null
+    private var paletteJob: Job? = null
+    private var searchJob: Job? = null
+    private var zopharJob: Job? = null
     private var retriedCurrentTrack = false
     private var sleepTimerEndAtMs: Long? = null
     private var accumulatedListenTicks = 0
@@ -161,11 +180,15 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
 
         override fun onPlayerError(error: PlaybackException) {
             val currentTrack = currentTrack()
+            val resolvedSource = currentTrack?.let { PlaybackDomain.resolveTrackAudioSource(it) }
+            val isYouTube = (resolvedSource as? ResolvedAudioSource.Resolved)?.adapter == PlaybackAdapterKind.YOUTUBE_NEWPIPE
             if (currentTrack != null && !retriedCurrentTrack && !currentTrack.isLocalVgmTrack) {
                 retriedCurrentTrack = true
-                youtubeRepo.invalidateStream(currentTrack.videoId)
+                if (isYouTube) {
+                    youtubeRepo.invalidateStream(currentTrack.videoId)
+                }
                 val resumeMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
-                loadAndPlayTrack(currentTrack, startPositionMs = resumeMs, autoPlay = true, forceRefresh = true)
+                loadAndPlayTrack(currentTrack, startPositionMs = resumeMs, autoPlay = true, forceRefresh = isYouTube)
             } else {
                 _playback.update {
                     it.copy(
@@ -180,10 +203,23 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            val loaded = store.loadState()
-            _state.value = loaded
-            loaded.queue.getOrNull(loaded.currentIndex)?.let { track ->
+        startPersistenceWriter()
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { store.loadState() }
+            val activeMediaId = mediaController?.currentMediaItem?.mediaId
+            val reconciledIndex = activeMediaId?.let { id ->
+                loaded.queue.indexOfFirst { it.videoId == id }.takeIf { it >= 0 }
+            } ?: loaded.currentIndex
+            val reconciled = loaded.copy(currentIndex = reconciledIndex)
+            _state.value = reconciled
+            stateLoaded.complete(Unit)
+
+            // Apply persisted playback rate & DSP settings if MediaController is already connected
+            mediaController?.let { controller ->
+                controller.setPlaybackSpeed(reconciled.playbackRate.toFloat())
+                pushCompressorSettingsToService(reconciled.compressorSettings)
+            }
+            reconciled.queue.getOrNull(reconciled.currentIndex)?.let { track ->
                 refreshArtworkPalette(track.thumbnailUrl)
             }
         }
@@ -191,18 +227,68 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
         startProgressLoop()
     }
 
+    private fun startPersistenceWriter() {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (snapshot in saveChannel) {
+                try {
+                    store.saveState(snapshot)
+                } catch (_: Exception) {
+                    // Best-effort atomic persistence
+                }
+            }
+        }
+    }
+
     private fun connectMediaController() {
         val app = getApplication<Application>()
         val token = SessionToken(app, ComponentName(app, AuraPlaybackService::class.java))
-        val future = MediaController.Builder(app, token).buildAsync()
+        val controllerListener = object : MediaController.Listener {
+            override fun onCustomCommand(
+                controller: MediaController,
+                command: SessionCommand,
+                args: Bundle,
+            ): ListenableFuture<SessionResult> {
+                return when (command.customAction) {
+                    AuraPlaybackService.EVENT_SKIP_NEXT -> {
+                        skipNext()
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                    AuraPlaybackService.EVENT_SKIP_PREVIOUS -> {
+                        skipPrevious()
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                    else -> super.onCustomCommand(controller, command, args)
+                }
+            }
+        }
+
+        val future = MediaController.Builder(app, token)
+            .setListener(controllerListener)
+            .buildAsync()
         controllerFuture = future
         future.addListener(
             {
                 runCatching { future.get() }.onSuccess { controller ->
                     mediaController = controller
                     controller.addListener(playerListener)
-                    controller.setPlaybackSpeed(_state.value.playbackRate.toFloat())
-                    pushCompressorSettingsToService(_state.value.compressorSettings)
+
+                    // Re-sync currently loaded media item if background playback was already active
+                    val loadedId = controller.currentMediaItem?.mediaId
+                    if (!loadedId.isNullOrBlank()) {
+                        activeTrackIdLoaded = loadedId
+                        if (stateLoaded.isCompleted) {
+                            val idx = _state.value.queue.indexOfFirst { it.videoId == loadedId }
+                            if (idx >= 0 && idx != _state.value.currentIndex) {
+                                _state.update { it.copy(currentIndex = idx) }
+                                _state.value.queue.getOrNull(idx)?.let { refreshArtworkPalette(it.thumbnailUrl) }
+                            }
+                        }
+                    }
+
+                    if (stateLoaded.isCompleted) {
+                        controller.setPlaybackSpeed(_state.value.playbackRate.toFloat())
+                        pushCompressorSettingsToService(_state.value.compressorSettings)
+                    }
                     _playback.update {
                         it.copy(
                             isPlaying = controller.isPlaying,
@@ -277,9 +363,15 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
             val nextDaily = current.dailyListeningSeconds.toMutableMap().apply {
                 put(todayKey, (this[todayKey] ?: 0) + elapsedSeconds)
             }
+            val nextHistory = LibraryDomain.updateHistoryPosition(
+                history = current.history,
+                videoId = track.videoId,
+                positionSec = posSec,
+            )
             current.copy(
                 savedPositions = nextPositions,
                 dailyListeningSeconds = LibraryDomain.pruneDailyListeningRecord(nextDaily),
+                history = nextHistory,
             )
         }
     }
@@ -442,9 +534,10 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     fun performSearch(overrideQuery: String? = null) {
         val q = (overrideQuery ?: _search.value.query).trim()
         if (q.isEmpty()) return
+        searchJob?.cancel()
         _search.update { it.copy(query = q, isSearching = true, errorMessage = null) }
 
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             youtubeRepo.searchYouTube(q)
                 .onSuccess { results ->
                     _search.update {
@@ -577,9 +670,23 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
         _isRefreshingChannels.value = true
         viewModelScope.launch {
             var updatedCount = 0
-            val refreshed = currentSubs.map { ch ->
-                val res = channelService.resolveAndFetchChannel(ch.channelId, existingSubscribedAt = ch.subscribedAt)
-                res.getOrNull()?.also { updatedCount++ } ?: ch
+            val refreshed = coroutineScope {
+                currentSubs.map { ch ->
+                    async {
+                        val res = channelService.resolveAndFetchChannel(
+                            ch.channelId,
+                            existingSubscribedAt = ch.subscribedAt,
+                        )
+                        ch to res.getOrNull()
+                    }
+                }.awaitAll().map { (old, fresh) ->
+                    if (fresh != null) {
+                        updatedCount++
+                        fresh
+                    } else {
+                        old
+                    }
+                }
             }
             updateState { it.copy(subscriptions = refreshed) }
             _statusBanner.value = "Feeds actualizados ($updatedCount/${currentSubs.size} canales)"
@@ -673,7 +780,8 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun playHistoryItem(item: HistoryItem) {
-        val resumeMs = (item.lastPosition.coerceAtLeast(0)) * 1000L
+        val savedSec = _state.value.savedPositions[item.track.videoId] ?: 0
+        val resumeMs = maxOf(item.lastPosition, savedSec).coerceAtLeast(0) * 1000L
         updateState { current ->
             val updatedQueue = LibraryDomain.prependTracksToQueue(current.queue, listOf(item.track))
             current.copy(queue = updatedQueue, currentIndex = 0)
@@ -710,6 +818,7 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectZopharSystem(system: ZopharSystem, page: Int = 1) {
+        zopharJob?.cancel()
         _zophar.update {
             it.copy(
                 selectedSystem = system,
@@ -718,7 +827,7 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
                 errorMessage = null,
             )
         }
-        viewModelScope.launch {
+        zopharJob = viewModelScope.launch {
             zopharService.fetchSystemDirectory(system.slug, page = page)
                 .onSuccess { dir ->
                     _zophar.update { it.copy(directoryPage = dir, isLoading = false) }
@@ -738,10 +847,11 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     fun searchZopharGames(page: Int = 1) {
         val q = _zophar.value.searchQuery.trim()
         if (q.isEmpty()) return
+        zopharJob?.cancel()
         _zophar.update {
             it.copy(selectedSystem = null, selectedGame = null, isLoading = true, errorMessage = null)
         }
-        viewModelScope.launch {
+        zopharJob = viewModelScope.launch {
             zopharService.searchGames(q, page = page)
                 .onSuccess { dir ->
                     _zophar.update { it.copy(directoryPage = dir, isLoading = false) }
@@ -755,8 +865,9 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openZopharGame(summary: ZopharGameSummary) {
+        zopharJob?.cancel()
         _zophar.update { it.copy(isLoading = true, errorMessage = null) }
-        viewModelScope.launch {
+        zopharJob = viewModelScope.launch {
             zopharService.fetchGamePage(summary)
                 .onSuccess { gamePage ->
                     _zophar.update { it.copy(selectedGame = gamePage, isLoading = false) }
@@ -844,13 +955,15 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
 
         _statusBanner.value = "Resolviendo audio de YouTube..."
         viewModelScope.launch {
+            stateLoaded.await()
             youtubeRepo.resolveAudioStream(videoId)
                 .onSuccess { resolved ->
                     val track = resolved.updatedTrack ?: Track(
                         videoId = videoId,
                         url = "https://www.youtube.com/watch?v=$videoId",
-                        title = "YouTube ($videoId)",
-                        author = "YouTube",
+                        title = resolved.stream.title?.takeIf { it.isNotBlank() } ?: "YouTube ($videoId)",
+                        author = resolved.stream.author?.takeIf { it.isNotBlank() } ?: "YouTube",
+                        durationSeconds = resolved.stream.durationSeconds ?: 0.0,
                         thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
                     )
                     if (playNow) {
@@ -864,6 +977,10 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
                     _statusBanner.value = "No se pudo abrir el vídeo: ${err.localizedMessage ?: "error de red"}"
                 }
         }
+    }
+
+    fun showStatusMessage(message: String) {
+        _statusBanner.value = message
     }
 
     fun enqueueSharedText(rawText: String) {
@@ -1021,7 +1138,7 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.author)
-            .setArtworkUri(track.thumbnailUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+            .setArtworkUri(track.thumbnailUrl.takeIf { it.isNotBlank() }?.toUri())
             .build()
 
         val mediaItemBuilder = MediaItem.Builder()
@@ -1076,7 +1193,8 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun refreshArtworkPalette(thumbnailUrl: String) {
-        viewModelScope.launch {
+        paletteJob?.cancel()
+        paletteJob = viewModelScope.launch {
             _palette.value = ArtworkPaletteExtractor.extract(
                 context = getApplication(),
                 imageUrl = thumbnailUrl,
@@ -1092,16 +1210,11 @@ class AuraAppViewModel(application: Application) : AndroidViewModel(application)
             transform(current).also { nextState = it }
         }
         val toPersist = nextState ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                store.saveState(toPersist)
-            } catch (_: Exception) {
-                // Best-effort atomic persistence
-            }
-        }
+        saveChannel.trySend(toPersist)
     }
 
     override fun onCleared() {
+        saveChannel.close()
         transferServer.stop()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }

@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.ui.graphics.Color
 import androidx.palette.graphics.Palette
-import coil.ImageLoader
+import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +30,7 @@ object ArtworkPaletteExtractor {
             return@withContext AuraPaletteColors(fallbackPrimary, fallbackSecondary)
         }
         runCatching {
-            val loader = ImageLoader(context)
+            val loader = context.imageLoader
             val request = ImageRequest.Builder(context)
                 .data(imageUrl)
                 .allowHardware(false)

@@ -1,5 +1,6 @@
 package com.pafleraf.auraaudiowave.ui.tv
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -94,6 +95,7 @@ import com.pafleraf.auraaudiowave.core.persistence.PersistedAppState
 import com.pafleraf.auraaudiowave.ui.components.QrCodeCard
 import com.pafleraf.auraaudiowave.ui.theme.AuraAmbientBackground
 import com.pafleraf.auraaudiowave.ui.theme.AuraCyan
+import com.pafleraf.auraaudiowave.ui.theme.AuraDarkFallbackColors
 import com.pafleraf.auraaudiowave.ui.theme.AuraObsidian
 import com.pafleraf.auraaudiowave.ui.theme.AuraPaletteColors
 import com.pafleraf.auraaudiowave.ui.theme.AuraSurface
@@ -178,31 +180,35 @@ fun TvShell(
         onDispose { view.keepScreenOn = false }
     }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = AuraCyan,
-            onPrimary = Color(0xFF04131E),
-            secondary = AuraViolet,
-            background = AuraObsidian,
-            onBackground = AuraTextPrimary,
-            surface = AuraSurface,
-            onSurface = AuraTextPrimary,
-            onSurfaceVariant = AuraTextSecondary,
-        ),
+    androidx.compose.material3.MaterialTheme(
+        colorScheme = AuraDarkFallbackColors,
     ) {
-        if (livingRoomMode && currentTrack != null) {
-            TvAmbientFocusStage(
-                track = currentTrack,
-                playback = playback,
-                accentPrimary = animatedPrimary,
-                accentSecondary = animatedSecondary,
-                onTogglePlayPause = onTogglePlayPause,
-                onSkipPrevious = onSkipPrevious,
-                onSkipNext = onSkipNext,
-                onExit = { livingRoomMode = false },
-            )
-            return@MaterialTheme
-        }
+        MaterialTheme(
+            colorScheme = darkColorScheme(
+                primary = AuraCyan,
+                onPrimary = Color(0xFF04131E),
+                secondary = AuraViolet,
+                background = AuraObsidian,
+                onBackground = AuraTextPrimary,
+                surface = AuraSurface,
+                onSurface = AuraTextPrimary,
+                onSurfaceVariant = AuraTextSecondary,
+            ),
+        ) {
+            if (livingRoomMode && currentTrack != null) {
+                BackHandler(enabled = true) { livingRoomMode = false }
+                TvAmbientFocusStage(
+                    track = currentTrack,
+                    playback = playback,
+                    accentPrimary = animatedPrimary,
+                    accentSecondary = animatedSecondary,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipPrevious = onSkipPrevious,
+                    onSkipNext = onSkipNext,
+                    onExit = { livingRoomMode = false },
+                )
+                return@MaterialTheme
+            }
 
         AuraAmbientBackground(
             baseColor = AuraObsidian,
@@ -754,6 +760,7 @@ fun TvShell(
                 }
             }
         }
+    }
     }
 }
 

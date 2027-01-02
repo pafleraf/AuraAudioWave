@@ -12,6 +12,7 @@ import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
@@ -29,7 +30,7 @@ data class ResolvedYouTubePlayback(
 class YouTubeAudioRepository(
     private val downloader: OkHttpNewPipeDownloader = OkHttpNewPipeDownloader(),
 ) {
-    private val streamCache = ConcurrentHashMap<String, ResolvedAudioStream>()
+    private val streamCache = ConcurrentHashMap<String, ResolvedYouTubePlayback>()
 
     init {
         ensureNewPipeInitialized(downloader)
@@ -43,8 +44,8 @@ class YouTubeAudioRepository(
             val nowMs = System.currentTimeMillis()
             if (!forceRefresh) {
                 val cached = streamCache[videoId]
-                if (cached != null && !cached.isExpired(nowMs)) {
-                    return@runCatching ResolvedYouTubePlayback(stream = cached, updatedTrack = null)
+                if (cached != null && !cached.stream.isExpired(nowMs)) {
+                    return@runCatching cached
                 }
             }
 
@@ -94,7 +95,6 @@ class YouTubeAudioRepository(
                 resolvedAtMs = nowMs,
                 expiresAtMs = nowMs + ttlMs,
             )
-            streamCache[videoId] = resolved
 
             val bestThumbnail = pickBestThumbnail(info.thumbnails)
                 ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
@@ -109,7 +109,9 @@ class YouTubeAudioRepository(
                 addedAt = nowMs,
             )
 
-            ResolvedYouTubePlayback(stream = resolved, updatedTrack = metadataTrack)
+            val playback = ResolvedYouTubePlayback(stream = resolved, updatedTrack = metadataTrack)
+            streamCache[videoId] = playback
+            playback
         }
     }
 
@@ -162,9 +164,21 @@ class YouTubeAudioRepository(
         val valid = streams.filter { it.content.isNotBlank() }
         if (valid.isEmpty()) return null
 
-        // Prefer Opus / M4A (AAC) with highest reliable bitrate for crisp audio-only streaming
+        // Prefer original audio track (avoid dubbed/descriptive tracks when original exists),
+        // then highest bitrate bucket, then M4A/Opus container reliability.
         return valid.maxWithOrNull(
             compareBy<AudioStream> { stream ->
+                when (stream.audioTrackType) {
+                    AudioTrackType.ORIGINAL -> 3
+                    null -> 2
+                    AudioTrackType.DUBBED -> 1
+                    AudioTrackType.DESCRIPTIVE -> 0
+                    else -> 1
+                }
+            }.thenBy { stream ->
+                // Prioritize real bitrate quality (in 32 kbps buckets so e.g. 128k M4A ~= 130k Opus)
+                stream.averageBitrate.coerceAtLeast(0) / 32
+            }.thenBy { stream ->
                 val mime = stream.format?.mimeType.orEmpty().lowercase()
                 when {
                     mime.contains("mp4") || mime.contains("m4a") -> 3

@@ -16,15 +16,19 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.pafleraf.auraaudiowave.core.domain.BackupImportMode
 import com.pafleraf.auraaudiowave.core.models.TimeFormatting
 import com.pafleraf.auraaudiowave.ui.mobile.MobileShell
 import com.pafleraf.auraaudiowave.ui.theme.AuraAudioWaveTheme
 import com.pafleraf.auraaudiowave.ui.tv.TvShell
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AuraAppViewModel by viewModels()
-    private var pendingImportMode: BackupImportMode = BackupImportMode.MERGE
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* handled gracefully */ }
@@ -32,45 +36,73 @@ class MainActivity : ComponentActivity() {
     private val exportBackupLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
             if (uri == null) return@registerForActivityResult
-            try {
-                val json = viewModel.exportBackupJson()
-                contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(json.toByteArray(Charsets.UTF_8))
+            val json = viewModel.exportBackupJson()
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        } ?: error("No se pudo abrir el archivo de destino.")
+                    }
                 }
-            } catch (_: Exception) {
-                // Handled gracefully
+                result.onSuccess {
+                    viewModel.showStatusMessage("Copia de seguridad exportada correctamente.")
+                }.onFailure { err ->
+                    viewModel.showStatusMessage("Error al exportar backup: ${err.localizedMessage ?: "error de escritura"}")
+                }
             }
         }
 
     private val importBackupLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@registerForActivityResult
-            try {
-                val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                if (!text.isNullOrBlank()) {
-                    viewModel.importBackupJson(text, pendingImportMode)
+            val mode = viewModel.pendingImportMode
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = readBoundedFromUri(uri, MAX_BACKUP_FILE_BYTES)
+                        bytes.toString(Charsets.UTF_8)
+                    }
                 }
-            } catch (_: Exception) {
-                // Handled gracefully
+                result.onSuccess { text ->
+                    if (text.isBlank()) {
+                        viewModel.showStatusMessage("El archivo JSON seleccionado está vacío.")
+                    } else {
+                        viewModel.importBackupJson(text, mode).onFailure { err ->
+                            viewModel.showStatusMessage(err.message ?: "El archivo JSON no es un backup válido.")
+                        }
+                    }
+                }.onFailure { err ->
+                    viewModel.showStatusMessage("No se pudo leer el backup: ${err.localizedMessage ?: "error de lectura"}")
+                }
             }
         }
 
     private val openLocalVgmLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@registerForActivityResult
-            try {
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@registerForActivityResult
-                val fileName = resolveDisplayName(uri) ?: "track.vgz"
-                viewModel.importLocalVgmFile(bytes, fileName)
-            } catch (_: Exception) {
-                // Handled gracefully
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = readBoundedFromUri(uri, MAX_VGM_FILE_BYTES)
+                        val fileName = resolveDisplayName(uri) ?: "track.vgz"
+                        bytes to fileName
+                    }
+                }
+                result.onSuccess { (bytes, fileName) ->
+                    viewModel.importLocalVgmFile(bytes, fileName)
+                }.onFailure { err ->
+                    viewModel.showStatusMessage("No se pudo abrir el archivo VGM/VGZ: ${err.localizedMessage ?: "error de lectura"}")
+                }
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         val uiModeManager = getSystemService(UI_MODE_SERVICE) as? UiModeManager
         val isTelevision = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
@@ -173,7 +205,7 @@ class MainActivity : ComponentActivity() {
                             exportBackupLauncher.launch("auratube-backup-${TimeFormatting.localDateKey()}.json")
                         },
                         onImportBackup = { mode ->
-                            pendingImportMode = mode
+                            viewModel.pendingImportMode = mode
                             importBackupLauncher.launch(arrayOf("application/json", "*/*"))
                         },
                         onSubscribeChannel = viewModel::subscribeToChannel,
@@ -222,9 +254,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun resolveDisplayName(uri: android.net.Uri): String? {
-        return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
+    private fun readBoundedFromUri(uri: android.net.Uri, maxBytes: Int): ByteArray {
+        val input = contentResolver.openInputStream(uri)
+            ?: error("No se pudo abrir el archivo seleccionado.")
+        return try {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    error("El archivo supera el límite permitido (${maxBytes / (1024 * 1024)} MB).")
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } finally {
+            input.close()
         }
+    }
+
+    private fun resolveDisplayName(uri: android.net.Uri): String? {
+        val cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?: return null
+        return try {
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        } finally {
+            cursor.close()
+        }
+    }
+
+    companion object {
+        private const val MAX_BACKUP_FILE_BYTES = 10 * 1024 * 1024 // 10 MB
+        private const val MAX_VGM_FILE_BYTES = 16 * 1024 * 1024 // 16 MB
     }
 }
